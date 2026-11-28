@@ -20,6 +20,8 @@ interface FileEntry {
 interface SidebarProps {
   decorationFor?: (path: string) => FileDecoration;
   onEditDecoration?: (path: string) => void;
+  onRecoverDeleted?: () => void;
+  onFileHistory?: (path: string) => void;
   vault: Vault | null;
   currentFile: string | null;
   onFileSelect: (filePath: string) => void;
@@ -387,6 +389,8 @@ export default function Sidebar({
   reveal,
   decorationFor,
   onEditDecoration,
+  onRecoverDeleted,
+  onFileHistory,
 }: SidebarProps) {
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
@@ -836,6 +840,8 @@ export default function Sidebar({
 
     items.push({ label: "New File", onClick: () => handleNewFileIn(targetDir) });
     items.push({ label: "New Folder", onClick: () => handleNewFolderIn(targetDir) });
+    if (onRecoverDeleted) items.push({ label: "Recover deleted files (Git)…", onClick: onRecoverDeleted });
+    if (!entry.isDirectory && onFileHistory) items.push({ label: "Git file history…", onClick: () => onFileHistory(entry.path) });
 
     if (hasMultiSelect) {
       items.push({ label: "", separator: true, onClick: () => {} });
@@ -887,7 +893,7 @@ export default function Sidebar({
       onClick: () => navigator.clipboard.writeText(entry.path),
     });
     return items;
-  }, [contextMenu, vault, handleNewFileIn, handleNewFolderIn, startRename, handleDelete, selectedFiles, handleMergeNotes, handleDeleteSelected, onAnalyzeNote, onToggleBookmark, onEditDecoration]);
+  }, [contextMenu, vault, handleNewFileIn, handleNewFolderIn, startRename, handleDelete, selectedFiles, handleMergeNotes, handleDeleteSelected, onAnalyzeNote, onToggleBookmark, onEditDecoration, onRecoverDeleted, onFileHistory]);
 
   const rootOrder = useFolderOrder(collapsed ? undefined : vault?.path, entries, fileSort, vault?.path);
   if (collapsed) return null;

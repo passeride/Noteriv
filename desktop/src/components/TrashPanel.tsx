@@ -14,9 +14,10 @@ interface TrashPanelProps {
   vaultPath: string;
   onClose: () => void;
   onRestored?: () => void;
+  onGitRecovery?: () => void;
 }
 
-export default function TrashPanel({ vaultPath, onClose, onRestored }: TrashPanelProps) {
+export default function TrashPanel({ vaultPath, onClose, onRestored, onGitRecovery }: TrashPanelProps) {
   const [items, setItems] = useState<TrashItem[]>([]);
   const [filter, setFilter] = useState("");
   const [loading, setLoading] = useState(true);
@@ -114,6 +115,7 @@ export default function TrashPanel({ vaultPath, onClose, onRestored }: TrashPane
             <span className="trash-count">{items.length} {items.length === 1 ? "item" : "items"}</span>
           </div>
           <div className="trash-header-right">
+            {onGitRecovery && <button className="trash-action-btn" onClick={onGitRecovery}>Recover deleted files (Git)</button>}
             {items.length > 0 && (
               <button className="trash-empty-btn" onClick={handleEmptyTrash}>
                 Empty Trash

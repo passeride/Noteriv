@@ -64,6 +64,7 @@ import FlashcardReview from "@/components/FlashcardReview";
 import CollabPanel from "@/components/CollabPanel";
 import TrashPanel from "@/components/TrashPanel";
 import NoteHistory from "@/components/NoteHistory";
+import GitRecovery from "@/components/GitRecovery";
 import TimeScrubber from "@/components/TimeScrubber";
 import LintPanel from "@/components/LintPanel";
 import ConfirmDialogHost, { confirmDialog } from "@/components/ConfirmDialog";
@@ -365,6 +366,7 @@ function Home() {
   const [showTrash, setShowTrash] = useState(false);
   const [pinnedTabs, setPinnedTabs] = useState<Set<string>>(new Set());
   const [showNoteHistory, setShowNoteHistory] = useState(false);
+  const [showGitRecovery, setShowGitRecovery] = useState(false);
   const [showTimeScrubber, setShowTimeScrubber] = useState(false);
   const [showLintPanel, setShowLintPanel] = useState(false);
   const [showVaultInsights, setShowVaultInsights] = useState(false);
@@ -3164,6 +3166,8 @@ function Home() {
           <Sidebar
             decorationFor={decorationFor}
             onEditDecoration={editDecoration}
+            onRecoverDeleted={() => setShowGitRecovery(true)}
+            onFileHistory={(path) => { void openFile(path).then(() => setShowNoteHistory(true)); }}
             vault={activeVault}
             currentFile={activeTab}
             onFileSelect={openFile}
@@ -3809,8 +3813,14 @@ function Home() {
         <TrashPanel
           vaultPath={activeVault.path}
           onClose={() => setShowTrash(false)}
+          onGitRecovery={() => { setShowTrash(false); setShowGitRecovery(true); }}
           onRestored={() => setSidebarRefresh((k) => k + 1)}
         />
+      )}
+
+      {showGitRecovery && activeVault && (
+        <GitRecovery key={activeVault.id} vaultPath={activeVault.path}
+          onClose={() => setShowGitRecovery(false)} onRestored={() => setSidebarRefresh((k) => k + 1)} />
       )}
 
       {/* Note History */}

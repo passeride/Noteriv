@@ -1,6 +1,8 @@
 //! One Git implementation for Tauri and the local Expo module. No forge REST API.
 //! Conflicts stay in the Git index until the user explicitly resolves them.
 mod plugin_vault;
+mod recovery;
+pub use recovery::{deleted_files, recover_file};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fs2::FileExt;
 use git2::{
@@ -65,6 +67,10 @@ pub struct LogEntry {
     pub author: String,
     pub date: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exists: Option<bool>,
 }
 
 /// Reject credentials embedded in URLs. Credentials are only passed in callbacks.
@@ -760,6 +766,8 @@ pub fn history(path: &Path, count: usize) -> Result<Vec<LogEntry>> {
                 author,
                 date: c.time().seconds().to_string(),
                 message: c.summary().unwrap_or("").into(),
+                path: None,
+                exists: None,
             })
         })
         .collect()
@@ -786,6 +794,7 @@ pub fn file_history(path: &Path, rel: &str, count: usize) -> Result<Vec<LogEntry
         };
         let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
         diff.find_similar(None)?;
+        let version_path = current.clone();
         let mut changed = false;
         for delta in diff.deltas() {
             if delta.new_file().path() == Some(current.as_path())
@@ -809,6 +818,8 @@ pub fn file_history(path: &Path, rel: &str, count: usize) -> Result<Vec<LogEntry
                 author,
                 date: commit.time().seconds().to_string(),
                 message: commit.summary().unwrap_or("").into(),
+                path: version_path.to_str().map(str::to_owned),
+                exists: Some(tree.get_path(&version_path).is_ok()),
             });
             if out.len() >= count.min(500) {
                 break;
@@ -874,6 +885,8 @@ pub fn path_activity(path: &Path, folder: &str) -> Result<Vec<PathActivity>> {
                     author: commit.author().name().unwrap_or("").to_owned(),
                     date: commit.time().seconds().to_string(),
                     message: commit.summary().unwrap_or("").into(),
+                    path: None,
+                    exists: None,
                 },
                 paths: paths.into_iter().collect(),
             });

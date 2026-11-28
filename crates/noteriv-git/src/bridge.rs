@@ -79,6 +79,12 @@ fn execute(request: &str) -> Result<Value> {
             req.path.as_deref().unwrap_or(""),
             100
         )?)),
+        "deletedFiles" => Ok(json!(deleted_files(path)?)),
+        "recoverFile" => Ok(json!(recover_file(
+            path,
+            req.revision.as_deref().unwrap_or(""),
+            req.path.as_deref().unwrap_or("")
+        )?)),
         "show" => Ok(json!(show(
             path,
             req.revision.as_deref().unwrap_or(""),

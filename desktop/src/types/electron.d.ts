@@ -37,6 +37,8 @@ interface GitLogEntry {
   author: string;
   date: string;
   message: string;
+  path?: string;
+  exists?: boolean;
 }
 
 interface GitHubUser {

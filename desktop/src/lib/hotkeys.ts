@@ -79,6 +79,7 @@ export type HotkeyAction =
   | "openPdfViewer"
   | "exportPdfAnnotations"
   | "openTrash"
+  | "recoverDeletedFiles"
   | "togglePinTab"
   | "noteHistory"
   | "editFileDecoration"
@@ -213,6 +214,7 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
   { action: "exportPdfAnnotations", label: "Export PDF Annotations", keys: "", category: "File" },
   // Trash
   { action: "openTrash", label: "Open Trash", keys: "", category: "File" },
+  { action: "recoverDeletedFiles", label: "Recover deleted files (Git)", keys: "", category: "File" },
   // Tab pinning
   { action: "togglePinTab", label: "Pin/Unpin Tab", keys: "Ctrl+Shift+T", category: "File" },
   // Note history & lint

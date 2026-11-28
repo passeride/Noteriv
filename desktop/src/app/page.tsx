@@ -2824,6 +2824,7 @@ function Home() {
         if (pdfFile) { /* export handled inside PDFViewer */ }
       },
       openTrash: () => setShowTrash(true),
+      recoverDeletedFiles: () => setShowGitRecovery(true),
       togglePinTab: () => { if (activeTab) handleTogglePin(activeTab); },
       editFileDecoration: () => { if (activeTab) editDecoration(activeTab); },
       toggleNativeMenu: () => { if (platform === "win32") void handleSettingsChange({ ...settingsRef.current, hideNativeMenu: !settingsRef.current.hideNativeMenu }); },
@@ -3592,6 +3593,7 @@ function Home() {
             if (action === "editFileDecoration") return !!activeVaultPath && !!activeTab && !!decorationKey(activeVaultPath, activeTab);
             if (action === "toggleNativeMenu") return platform === "win32";
             if (action === "noteHistory") return !!currentTab && !!activeVault;
+            if (action === "recoverDeletedFiles") return !!activeVault;
             if (action.startsWith("sortFiles")) return !!activeVault;
             if (action === "increaseNoteFontSize" || action === "decreaseNoteFontSize") return hasMarkdownNote;
             if (action === "toggleWordWrap") return hasMarkdownNote && viewMode !== "view";

@@ -22,7 +22,8 @@ pub struct DeletedGitFiles {
 }
 
 fn recovery_path(repo: &Repository, rel: &str) -> Result<PathBuf> {
-    if rel.contains('\\') || rel.chars().any(char::is_control)
+    if rel.contains('\\')
+        || rel.chars().any(char::is_control)
         || rel.split('/').any(|p| p.is_empty() || p.starts_with('.'))
     {
         return Err(fail("Recovery only supports ordinary vault files"));
@@ -31,8 +32,11 @@ fn recovery_path(repo: &Repository, rel: &str) -> Result<PathBuf> {
 }
 
 fn missing(repo: &Repository, rel: &str) -> bool {
-    recovery_path(repo, rel).ok().is_some_and(|dest|
-        fs::symlink_metadata(dest).err().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+    recovery_path(repo, rel).ok().is_some_and(|dest| {
+        fs::symlink_metadata(dest)
+            .err()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 fn regular(mode: i32) -> bool {
@@ -51,8 +55,12 @@ fn add_candidate(
     if !missing(repo, rel) || !seen.insert(rel.to_owned()) {
         return;
     }
-    let Ok(blob) = repo.find_blob(oid) else { return; };
-    if blob.size() > MAX_BLOB { return; }
+    let Ok(blob) = repo.find_blob(oid) else {
+        return;
+    };
+    if blob.size() > MAX_BLOB {
+        return;
+    }
     if out.files.len() >= MAX_FILES {
         out.truncated = true;
         return;
@@ -70,8 +78,13 @@ fn add_candidate(
 /// working-tree deletions before committed deletions. Renames are not deletions.
 pub fn deleted_files(path: &Path) -> Result<DeletedGitFiles> {
     let repo = Repository::open(path)?;
-    let mut out = DeletedGitFiles { files: Vec::new(), truncated: false };
-    let Ok(head) = repo.head() else { return Ok(out); };
+    let mut out = DeletedGitFiles {
+        files: Vec::new(),
+        truncated: false,
+    };
+    let Ok(head) = repo.head() else {
+        return Ok(out);
+    };
     let mut commit = head.peel_to_commit()?;
     let mut seen = BTreeSet::new();
     let tree = commit.tree()?;
@@ -94,12 +107,22 @@ pub fn deleted_files(path: &Path) -> Result<DeletedGitFiles> {
         let mut diff = repo.diff_tree_to_tree(Some(&before), Some(&after), None)?;
         diff.find_similar(None)?;
         for delta in diff.deltas() {
-            if delta.status() != git2::Delta::Deleted { continue; }
+            if delta.status() != git2::Delta::Deleted {
+                continue;
+            }
             let old = delta.old_file();
             if let Some(rel) = old.path().and_then(Path::to_str) {
                 if let Ok(entry) = before.get_path(Path::new(rel)) {
                     if regular(entry.filemode()) {
-                        add_candidate(&repo, &mut out, &mut seen, rel, &parent, Some(&commit), entry.id());
+                        add_candidate(
+                            &repo,
+                            &mut out,
+                            &mut seen,
+                            rel,
+                            &parent,
+                            Some(&commit),
+                            entry.id(),
+                        );
                     }
                 }
             }
@@ -119,17 +142,31 @@ pub fn recover_file(path: &Path, revision: &str, rel: &str) -> Result<bool> {
         return Err(fail("Finish the current Git operation before recovering files"));
     }
     let dest = recovery_path(&repo, rel)?;
-    if !missing(&repo, rel) { return Err(fail("A file already exists at this path")); }
+    if !missing(&repo, rel) {
+        return Err(fail("A file already exists at this path"));
+    }
     let commit = repo.find_commit(git2::Oid::from_str(revision)?)?;
     let tree = commit.tree()?;
     let entry = tree.get_path(Path::new(rel))?;
-    if !regular(entry.filemode()) { return Err(fail("Only regular files can be recovered")); }
+    if !regular(entry.filemode()) {
+        return Err(fail("Only regular files can be recovered"));
+    }
     let blob = repo.find_blob(entry.id())?;
-    if blob.size() > MAX_BLOB { return Err(fail("File exceeds the 64 MiB recovery limit")); }
-    if let Some(parent) = dest.parent() { fs::create_dir_all(parent).map_err(io)?; }
+    if blob.size() > MAX_BLOB {
+        return Err(fail("File exceeds the 64 MiB recovery limit"));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(io)?;
+    }
     let dest = recovery_path(&repo, rel)?;
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&dest).map_err(io)?;
-    if let Err(error) = std::io::Write::write_all(&mut file, blob.content()).and_then(|_| file.sync_all()) {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
+        .map_err(io)?;
+    if let Err(error) =
+        std::io::Write::write_all(&mut file, blob.content()).and_then(|_| file.sync_all())
+    {
         drop(file);
         let _ = fs::remove_file(&dest);
         return Err(io(error));

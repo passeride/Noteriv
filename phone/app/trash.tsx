@@ -8,7 +8,9 @@ import {
   Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import GitRecovery from '@/components/GitRecovery';
+import { hasGitHistory } from '@/lib/git-history';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
 import { useApp } from '@/context/AppContext';
@@ -17,7 +19,9 @@ import { listTrash, restoreFromTrash, deleteFile } from '@/lib/file-system';
 export default function TrashScreen() {
   const router = useRouter();
   const { colors } = useTheme();
-  const { vault } = useApp();
+  const { vault, refreshFiles } = useApp();
+  const { git } = useLocalSearchParams<{ git?: string }>();
+  const [gitVisible, setGitVisible] = useState(git === '1');
   const [items, setItems] = useState(() => vault ? listTrash(vault.path) : []);
 
   const refresh = useCallback(() => {
@@ -59,6 +63,7 @@ export default function TrashScreen() {
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
+      {vault && gitVisible && <GitRecovery vaultPath={vault.path} onClose={() => setGitVisible(false)} onRestored={() => { refresh(); refreshFiles(); }} />}
       {/* Header */}
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
@@ -72,6 +77,9 @@ export default function TrashScreen() {
         )}
       </View>
 
+      {vault && hasGitHistory(vault.path) && <TouchableOpacity accessibilityRole="button" onPress={() => setGitVisible(true)} style={{ padding: 16, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+        <Text style={{ color: colors.accent, fontWeight: '600' }}>Recover deleted files (Git)</Text>
+      </TouchableOpacity>}
       {items.length === 0 ? (
         <View style={styles.empty}>
           <Ionicons name="trash-outline" size={48} color={colors.textMuted} />

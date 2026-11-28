@@ -658,6 +658,10 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
             <Ionicons name="time-outline" size={20} color={colors.textPrimary} />
             <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>File Recovery</Text>
           </TouchableOpacity>
+          {canShowHistory && <TouchableOpacity style={styles.menuItem} onPress={() => { setMenuVisible(false); showFileHistory(); }}>
+            <Ionicons name="time-outline" size={20} color={colors.textPrimary} />
+            <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>Git file history</Text>
+          </TouchableOpacity>}
           <TouchableOpacity
             style={styles.menuItem}
             onPress={() => {

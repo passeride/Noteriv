@@ -5,6 +5,7 @@ import { useApp } from '@/context/AppContext';
 import { getOrCreateDailyNote } from '@/lib/daily-note';
 import { getRandomNote } from '@/lib/random-note';
 import { describeOutcome } from '@/lib/webdav-sync';
+import { hasGitHistory } from '@/lib/git-history';
 
 export function useFilePanelActions({
   openFile, openSearch, root = false,
@@ -78,6 +79,7 @@ export function useFilePanelActions({
       { label: 'Sort files manually', run: () => updateWorkspace({ fileDrawerSort: 'manual' }) },
     ] : []),
     ...(vault?.gitRemote ? [{ label: 'Git: Sync status', run: openSyncStatus }] : []),
+    ...(vault && hasGitHistory(vault.path) ? [{ label: 'Recover deleted files (Git)', run: () => push({ pathname: '/trash', params: { git: '1' } }) }] : []),
     ...(syncProvider && !syncBusy ? [{ label: `${syncProvider}: Sync now`, run: () => void syncVault() }] : []),
     { label: 'Daily note', run: () => void openLibraryNote('daily') },
     { label: 'Calendar', run: () => push('/calendar') },

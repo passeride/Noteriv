@@ -142,3 +142,9 @@ larger web/product refactor:
 
 The source fork and upstream are MIT licensed. The shared Rust engine and native
 bridges here are new code.
+
+## File history and deleted-file recovery
+
+On desktop, right-click a file in the file navigator to open **Git file history**. On mobile, open a note and choose **Git file history** in its menu or command palette; select a commit to read that version. Historical paths are followed across detected renames. Binary files have commit history but no text preview.
+
+**Recover deleted files (Git)** is available from the desktop navigator and Trash, and on mobile from Trash or the file-panel actions / command palette. The list scans the current local branch's first-parent history (up to 5,000 commits and 1,000 results), including tracked files missing from the working tree. It uses the parent of the deletion commit, not the deletion commit itself. It ignores detected renames, existing files, hidden metadata, symlinks and blobs over 64 MiB. Recovery writes exact bytes at the original path, refuses overwrite and pending merges, and leaves the index and HEAD unchanged. Sync or commit explicitly afterwards. Files never committed to Git cannot be recovered here; other branches and remote-only history are not scanned.

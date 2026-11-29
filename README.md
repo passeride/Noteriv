@@ -316,6 +316,19 @@ scoop install noteriv
 
 The mobile app aims for parity with desktop, adapted for touch. Notes live in the app's document directory and sync through the GitHub REST API. Get it on the [App Store](https://apps.apple.com/app/id6761115699) or [Google Play](https://play.google.com/store/apps/details?id=com.ironstacksoftware.noteriv), or sideload the [APK](app-apk/noteriv.apk) (version 1.1.0). That APK is signed with a different key than the one kept here before November 2026: if you installed the older one, sync your notes, uninstall it, then install this one.
 
+On Android, open a Markdown note and choose **Handwriting** from the note menu or
+**Handwriting: Insert into note** from the command palette. Write with an active
+stylus, tap **Recognize**, then review or edit the result before inserting it.
+Noteriv replaces the current selection, inserts at the caret, or appends a paragraph
+when there is no active caret. Recognition runs on the device once the language
+model has downloaded. Choose Norwegian, Nynorsk or English under **Settings →
+Writing**.
+
+On BOOX devices, the writing pad uses the BOOX low-latency pen by default. The
+e-ink display option requests a partial refresh after opening or scrolling a
+note. If ghosting persists, use **BOOX: Refresh e-ink display** to request a full
+refresh. Both options can be toggled independently under **Settings → Writing**.
+
 <details>
 <summary><b>Mobile vs desktop</b></summary>
 <br />

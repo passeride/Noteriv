@@ -1,3 +1,6 @@
+# libonyx_pen_touch_reader links to this class and its members by name.
+-keep class com.onyx.android.sdk.pen.RawInputReader { *; }
+
 # Joda-Time's optional string-conversion annotations.
 -dontwarn org.joda.convert.FromString
 -dontwarn org.joda.convert.ToString

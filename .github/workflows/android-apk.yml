@@ -76,11 +76,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Build standalone release APK
         working-directory: phone/android
-        # This is a sideloadable test build. AGP 9.2.1 R8 crashes on AndroidX's
-        # LocationManagerCompat lambda when the handwriting dependencies are linked.
-        run: |
-          ./gradlew --no-daemon :app:assembleRelease -PreactNativeArchitectures=arm64-v8a \
-            -Pandroid.enableMinifyInReleaseBuilds=false -Pandroid.enableShrinkResourcesInReleaseBuilds=false
+        run: ./gradlew --no-daemon :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
       - name: Verify release APK and embedded JavaScript
         shell: bash
         env:

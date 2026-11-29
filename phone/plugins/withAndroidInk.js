@@ -1,4 +1,4 @@
-const { withGradleProperties, withProjectBuildGradle } = require('expo/config-plugins');
+const { withAppBuildGradle, withGradleProperties, withProjectBuildGradle } = require('expo/config-plugins');
 
 module.exports = function withAndroidInk(config) {
   config = withProjectBuildGradle(config, config => {
@@ -14,6 +14,13 @@ allprojects {
   }
 }
 `;
+    return config;
+  });
+  config = withAppBuildGradle(config, config => {
+    // The vendor rules keep public classes across the entire app, including AndroidX.
+    // The ink module supplies the rules required by its native entry points.
+    const rule = "android.buildTypes.release.optimization.keepRules.ignoreFrom('com.onyx.android.sdk:onyxsdk-pen:1.5.4.4')";
+    if (!config.modResults.contents.includes(rule)) config.modResults.contents += `\n${rule}\n`;
     return config;
   });
   return withGradleProperties(config, config => {

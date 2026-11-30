@@ -4,7 +4,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::{ErrorKind, Read},
+    io::{ErrorKind, Read, Write},
 };
 
 /// Plugin paths are vault-relative. Deny dot-prefixed entries, traversal and
@@ -94,6 +94,23 @@ pub fn operation(root: &Path, action: &str, relative: &str, content: &str) -> Re
         "readBinary" => Ok(json!(
             read_bytes(path, 20 * 1024 * 1024)?.map(|bytes| STANDARD.encode(bytes))
         )),
+        "createBinary" => {
+            if content.is_empty() || content.len() > 1_950_000 {
+                return Err(fail("Invalid plugin attachment size").into());
+            }
+            let bytes = STANDARD.decode(content)?;
+            let parent = path
+                .parent()
+                .ok_or_else(|| fail("Invalid plugin file path"))?;
+            fs::create_dir_all(parent)?;
+            let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+            temporary.write_all(&bytes)?;
+            match temporary.persist_noclobber(path) {
+                Ok(_) => Ok(json!(true)),
+                Err(error) if error.error.kind() == ErrorKind::AlreadyExists => Ok(json!(false)),
+                Err(error) => Err(error.error.into()),
+            }
+        }
         "exists" => Ok(json!(path.exists())),
         "write" => {
             if content.len() > 2_000_000 {
@@ -172,6 +189,27 @@ mod tests {
     }
 
     #[test]
+    fn creates_binary_attachments_without_overwriting() {
+        let vault = tempfile::tempdir().unwrap();
+        let root = vault.path();
+        let path = "Scans/graphite.jpg";
+        assert_eq!(
+            operation(root, "createBinary", path, "AID/").unwrap(),
+            json!(true)
+        );
+        assert_eq!(
+            operation(root, "createBinary", path, "YmFk").unwrap(),
+            json!(false)
+        );
+        assert_eq!(fs::read(root.join(path)).unwrap(), [0, 128, 255]);
+        for path in ["../outside.jpg", ".git/config", "Scans/../outside.jpg"] {
+            assert!(operation(root, "createBinary", path, "AID/").is_err());
+        }
+        assert!(operation(root, "createBinary", "bad.jpg", "not base64").is_err());
+        assert!(!root.join("bad.jpg").exists());
+    }
+
+    #[test]
     fn text_operations_stay_inside_the_vault() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -243,6 +281,7 @@ mod tests {
         assert!(read_asset(vault.path(), "outside", "secret.txt").is_err());
         assert!(operation(vault.path(), "read", "link.txt", "").is_err());
         assert!(operation(vault.path(), "write", "folder/secret.txt", "edit").is_err());
+        assert!(operation(vault.path(), "createBinary", "folder/new.jpg", "AID/").is_err());
         assert_eq!(fs::read_to_string(secret).unwrap(), "private");
         assert_eq!(operation(vault.path(), "list", "", "").unwrap(), json!([]));
     }

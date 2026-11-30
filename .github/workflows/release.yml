@@ -332,7 +332,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Build standalone release APK
         working-directory: phone/android
-        run: ./gradlew --no-daemon :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+        # The x86_64 emulator translates ARM64 but SoLoader searches the
+        # x86_64 APK path. Extracted libraries let it load the ARM64 build.
+        run: >-
+          ./gradlew --no-daemon :app:assembleRelease
+          -PreactNativeArchitectures=arm64-v8a -Pexpo.useLegacyPackaging=true
       - name: Verify release APK and embedded JavaScript
         shell: bash
         env:

@@ -5,15 +5,16 @@ mod recovery;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fs2::FileExt;
 use git2::{
-    build::CheckoutBuilder, CertificateCheckStatus, Cred, Error, FetchOptions, IndexAddOption,
-    PushOptions, RemoteCallbacks, Repository, RepositoryState, Signature, StatusOptions,
+    build::CheckoutBuilder, CertificateCheckStatus, Cred, Error, ErrorClass, ErrorCode,
+    FetchOptions, IndexAddOption, PushOptions, RemoteCallbacks, Repository, RepositoryState,
+    Signature, StatusOptions,
 };
 pub use recovery::{deleted_files, recover_file};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -211,7 +212,7 @@ fn read_state(repo: &Repository) -> SyncState {
 }
 fn record(repo: &Repository, error: Option<&Error>, success: bool) -> Result<()> {
     let mut state = read_state(repo);
-    state.last_error = error.map(|_| "Git operation failed. Check connectivity, credentials and repository state, then retry.".into());
+    state.last_error = error.map(|error| sync_error_hint(error).into());
     if success {
         state.last_success = Some(
             SystemTime::now()
@@ -296,6 +297,21 @@ pub fn init(path: &Path) -> Result<()> {
     scrub_legacy_urls(&repo)?;
     exclude_metadata(&repo)
 }
+fn select_initial_branch(path: &Path, branch: &str) -> Result<()> {
+    let reference = format!("refs/heads/{branch}");
+    if !git2::Reference::is_valid_name(&reference) {
+        return Err(fail("Invalid branch"));
+    }
+    let repo = Repository::open(path)?;
+    let _lock = lock(&repo)?;
+    let result = match repo.head() {
+        Err(error) if error.code() == ErrorCode::UnbornBranch => repo.set_head(&reference),
+        Err(error) => Err(error),
+        Ok(_) => Ok(()),
+    };
+    result
+}
+
 pub fn clone_repository(remote: &str, path: &Path, creds: &Credentials) -> Result<()> {
     check_credentials(remote, creds)?;
     if path.exists() && fs::read_dir(path).map_err(io)?.next().is_some() {
@@ -346,13 +362,7 @@ pub fn status(path: &Path) -> Result<Status> {
             conflicts.push(String::from_utf8_lossy(&e.path).into_owned());
         }
     }
-    let branch = repo.head().ok().and_then(|h| {
-        if h.is_branch() {
-            h.shorthand().map(str::to_owned)
-        } else {
-            None
-        }
-    });
+    let branch = branch_name(&repo).ok();
     let remote = repo.find_remote("origin").ok().and_then(|r| {
         r.url()
             .map(|u| clean_url(u).unwrap_or_else(|| u.to_owned()))
@@ -461,18 +471,68 @@ fn branch_name(repo: &Repository) -> Result<String> {
         .map(str::to_owned)
         .ok_or_else(|| fail("No branch selected"))
 }
-fn fetch_repo(repo: &Repository, creds: &Credentials) -> Result<()> {
-    let mut remote = repo.find_remote("origin")?;
-    check_credentials(remote.url().unwrap_or(""), creds)?;
-    let mut options = FetchOptions::new();
-    options.remote_callbacks(callbacks(creds));
-    options.follow_redirects(git2::RemoteRedirect::None);
-    remote.fetch(
-        &["+refs/heads/*:refs/remotes/origin/*"],
-        Some(&mut options),
-        None,
-    )
+fn interrupted_transfer(error: &Error) -> bool {
+    if matches!(error.code(), ErrorCode::Auth | ErrorCode::Certificate) {
+        return false;
+    }
+    if !matches!(
+        error.class(),
+        ErrorClass::Net | ErrorClass::Ssl | ErrorClass::Http | ErrorClass::Os
+    ) {
+        return false;
+    }
+    let message = error.message().to_ascii_lowercase();
+    matches!(error.code(), ErrorCode::Eof | ErrorCode::Timeout)
+        || [
+            "connection abort",
+            "connection reset",
+            "unexpected eof",
+            "timed out",
+            "early eof",
+            "broken pipe",
+        ]
+        .iter()
+        .any(|fragment| message.contains(fragment))
 }
+
+fn sync_error_hint(error: &Error) -> &'static str {
+    if interrupted_transfer(error) {
+        return "The connection to the Git server was interrupted. Try another network, then tap Sync now.";
+    }
+    match error.code() {
+        ErrorCode::Certificate => "The Git server certificate could not be verified. Check the server URL and certificate.",
+        ErrorCode::Auth => "The Git server rejected authentication. Check the token or SSH credentials and repository access.",
+        _ => "Git operation failed. Check connectivity, credentials and repository state, then retry.",
+    }
+}
+
+fn retry_fetch(mut fetch: impl FnMut() -> Result<()>) -> Result<()> {
+    match fetch() {
+        Err(error) if interrupted_transfer(&error) => {
+            std::thread::sleep(Duration::from_millis(300));
+            fetch()
+        }
+        result => result,
+    }
+}
+
+fn fetch_repo(repo: &Repository, creds: &Credentials) -> Result<()> {
+    retry_fetch(|| {
+        // Each attempt gets a new transport. Retrying a fetch is safe because
+        // merge and push only run after the download has succeeded.
+        let mut remote = repo.find_remote("origin")?;
+        check_credentials(remote.url().unwrap_or(""), creds)?;
+        let mut options = FetchOptions::new();
+        options.remote_callbacks(callbacks(creds));
+        options.follow_redirects(git2::RemoteRedirect::None);
+        remote.fetch(
+            &["+refs/heads/*:refs/remotes/origin/*"],
+            Some(&mut options),
+            None,
+        )
+    })
+}
+
 fn merge_remote(repo: &Repository) -> Result<()> {
     let branch = branch_name(repo)?;
     let remote = match repo.find_reference(&format!("refs/remotes/origin/{branch}")) {
@@ -583,7 +643,14 @@ pub fn run(path: &Path, action: &str, creds: &Credentials, message: &str) -> Res
                         .diff_tree_to_tree(remote_tree.as_ref(), after_tree.as_ref(), None)?
                         .deltas()
                         .len();
+                    let local_tip = repo.head().ok().and_then(|head| head.target());
+                    let remote_tip = repo
+                        .find_reference(&format!("refs/remotes/origin/{branch}"))
+                        .ok()
+                        .and_then(|head| head.target());
                     if action == "sync"
+                        && local_tip.is_some()
+                        && local_tip != remote_tip
                         && !repo.index()?.has_conflicts()
                         && repo.state() == RepositoryState::Clean
                     {
@@ -607,7 +674,8 @@ pub fn run(path: &Path, action: &str, creds: &Credentials, message: &str) -> Res
         result.as_ref().err(),
         result.is_ok()
             && !repo.index()?.has_conflicts()
-            && action == "sync"
+            && repo.state() == RepositoryState::Clean
+            && matches!(action, "pull" | "sync")
             && repo.find_remote("origin").is_ok(),
     )?;
     // Don't persist libgit2 errors: even a server response can contain secrets.
@@ -625,7 +693,12 @@ pub fn run(path: &Path, action: &str, creds: &Credentials, message: &str) -> Res
                 message = message.replace(secret, "[redacted]");
             }
         }
-        fail(&message.chars().take(1000).collect::<String>())
+        let detail: String = message.chars().take(1000).collect();
+        if interrupted_transfer(&error) {
+            fail(&format!("{} ({detail})", sync_error_hint(&error)))
+        } else {
+            fail(&detail)
+        }
     })?;
     let mut result = status(path)?;
     result.pulled = pulled;
@@ -975,6 +1048,72 @@ mod merge_tests {
         repo.reference(&format!("refs/remotes/origin/{branch}"), oid, true, "test")
             .unwrap();
     }
+    #[test]
+    fn failed_first_sync_keeps_the_configured_branch_and_can_retry_with_a_corrected_branch() {
+        let vault = tempfile::tempdir().unwrap();
+        let path = vault.path();
+        init(path).unwrap();
+        select_initial_branch(path, "notes").unwrap();
+        set_remote(path, "https://127.0.0.1:1/no.git").unwrap();
+        assert!(run(path, "sync", &Credentials::default(), "first sync").is_err());
+
+        let failed = status(path).unwrap();
+        assert_eq!(failed.branch.as_deref(), Some("notes"));
+        assert_eq!(failed.remote.as_deref(), Some("https://127.0.0.1:1/no.git"));
+        assert!(!failed.in_progress);
+        assert!(failed.sync.last_success.is_none());
+        assert!(select_initial_branch(path, "").is_err());
+        select_initial_branch(path, "main").unwrap();
+
+        set_identity(path, "Test", "test@example.com").unwrap();
+        fs::write(path.join("note.md"), "local notes").unwrap();
+        run(path, "commit", &Credentials::default(), "save").unwrap();
+        select_initial_branch(path, "another").unwrap();
+        assert_eq!(status(path).unwrap().branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn retry_only_interrupted_fetches_once() {
+        let interrupted = || {
+            Error::new(
+                ErrorCode::GenericError,
+                ErrorClass::Ssl,
+                "SSL error: syscall failure: Software caused connection abort",
+            )
+        };
+        let mut attempts = 0;
+        retry_fetch(|| {
+            attempts += 1;
+            if attempts == 1 {
+                Err(interrupted())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert!(sync_error_hint(&interrupted()).contains("interrupted"));
+
+        for code in [ErrorCode::Auth, ErrorCode::Certificate] {
+            let mut attempts = 0;
+            let failure = retry_fetch(|| {
+                attempts += 1;
+                Err(Error::new(code, ErrorClass::Ssl, interrupted().message()))
+            })
+            .unwrap_err();
+            assert_eq!(attempts, 1);
+            assert_eq!(failure.code(), code);
+        }
+
+        let mut attempts = 0;
+        assert!(retry_fetch(|| {
+            attempts += 1;
+            Err(interrupted())
+        })
+        .is_err());
+        assert_eq!(attempts, 2);
+    }
+
     #[test]
     fn existing_api_vault_merges_unrelated_history_without_losing_either_side() {
         let local = vault("local\n");

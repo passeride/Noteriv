@@ -61,7 +61,7 @@ export default function NativeGitSettings({ onChooseRepository }: { onChooseRepo
   return <View style={{ padding: 16, gap: 10 }}>
     {tabs('git-setup', 'Git sync settings', tab, setTab, [{ value: 'status', label: 'Status' }, { value: 'github', label: 'GitHub' }, { value: 'self-hosted', label: 'Self-hosted' }, { value: 'options', label: 'Options' }])}
     {tab === 'status' && <>
-    <Text style={{ color: colors.textPrimary }}>{busy || (status?.inProgress ? 'Syncing' : '') || (status?.conflicts.length ? 'Paused: conflicts' : 'Ready')} · {status?.branch ?? 'No branch'}</Text>
+    <Text style={{ color: colors.textPrimary }}>{busy || (status?.inProgress ? 'Syncing' : '') || (status?.conflicts.length ? 'Paused: conflicts' : 'Ready')} · {status?.branch ?? (vault.gitRemote ? vault.gitBranch || 'main' : 'No branch')}</Text>
     <Text style={{ color: colors.textPrimary }}>Last successful sync: {status?.sync.lastSuccess ? new Date(status.sync.lastSuccess * 1000).toLocaleString() : 'Never'}</Text>
     <Text style={{ color: colors.textPrimary }}>{status?.changes ?? 0} changed · {status?.ahead ?? 0} ahead · {status?.behind ?? 0} behind</Text>
     {!!(error || status?.sync.lastError) && <Text accessibilityRole="alert" style={{ color: colors.textPrimary }}>{error || status?.sync.lastError}</Text>}
@@ -69,6 +69,7 @@ export default function NativeGitSettings({ onChooseRepository }: { onChooseRepo
     {showChanges && status?.changedFiles.map(p => <Text key={p} style={{ color: colors.textPrimary }}>{p}</Text>)}
     {status?.conflicts.map(path => <View key={path}><Text style={{ color: colors.textPrimary }}>{path}</Text><Button title="Keep local" disabled={!!busy} onPress={() => resolve(path, 'ours')} /><Button title="Keep remote" disabled={!!busy} onPress={() => resolve(path, 'theirs')} /></View>)}
     {status?.mergePending && !status.conflicts.length && <Button title="Finish resolved merge" disabled={!!busy} onPress={() => task('Finishing merge', () => Git.withEditor(() => Git.native({ action: 'finishMerge', dir })))} />}
+    {vault.gitRemote && !status?.sync.lastSuccess && <Text style={{ color: colors.textMuted }}>First sync downloads the repository into this vault. If it stops, tap Sync now to retry.</Text>}
     <Button title="Sync now" disabled={!!busy || !vault.gitRemote || !!status?.conflicts.length} onPress={() => run('sync')} />
     <Button title="Disconnect remote" disabled={!!busy || !vault.gitRemote} onPress={() => task('Disconnecting', async () => {
       await removeItem(KEYS.GIT_CREDENTIALS(vault.id)); await removeItem(KEYS.GIT_TOKEN(vault.id)); await removeItem(KEYS.GITHUB_TOKEN(vault.id));
@@ -84,6 +85,7 @@ export default function NativeGitSettings({ onChooseRepository }: { onChooseRepo
     {input('Branch (used when initializing a vault)', branch, setBranch)}
     <Button title="Save remote" disabled={!!busy || !remote.trim()} onPress={() => task('Saving remote', async () => {
       if (!status?.isRepo) await Git.native({ action: 'init', dir, branch });
+      else if (branch !== status.branch) await Git.native({ action: 'initialBranch', dir, branch });
       await Git.native({ action: 'remote', dir, remote: remote.trim() });
       if (vault.gitRemote !== remote.trim()) { await removeItem(KEYS.GIT_CREDENTIALS(vault.id)); await removeItem(KEYS.GIT_TOKEN(vault.id)); await removeItem(KEYS.GITHUB_TOKEN(vault.id)); }
       await VaultOps.updateVault(vault.id, { gitRemote: remote.trim(), gitBranch: branch }); await refreshVaults();

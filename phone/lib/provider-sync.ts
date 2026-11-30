@@ -96,9 +96,16 @@ async function run(action: string, vaultPath: string, token: string, remote: str
     if (!before.isRepo) {
       await native({ action: 'init', dir, branch: branch || 'main' });
       await native({ action: 'remote', dir, remote });
-    } else if (before.remote !== remote) {
-      // Changing the server must be accompanied by explicitly saved credentials.
-      await native({ action: 'remote', dir, remote });
+    } else {
+      if (branch && before.branch !== branch) {
+        // An interrupted first fetch can leave an unborn HEAD. Native Git
+        // honors the selected branch in that case and leaves existing history alone.
+        await native({ action: 'initialBranch', dir, branch });
+      }
+      if (before.remote !== remote) {
+        // Changing the server must be accompanied by explicitly saved credentials.
+        await native({ action: 'remote', dir, remote });
+      }
     }
     const status = await native({ action, dir, credentials });
     if (status.pulled > 0) {

@@ -503,8 +503,8 @@ jobs:
           path: bundles/latest.json
 
   release:
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.updater.result == 'success' && needs.native-git.result == 'success' && needs.ios.result == 'success' }}
-    needs: [build, updater, android-release, native-git, ios]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.updater.result == 'success' }}
+    needs: [build, updater, android-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write

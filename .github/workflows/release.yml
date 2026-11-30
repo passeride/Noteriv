@@ -332,7 +332,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Build standalone release APK
         working-directory: phone/android
-        run: ./gradlew --no-daemon :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+        # The x86_64 emulator translates ARM64 but SoLoader searches the
+        # x86_64 APK path. Extracted libraries let it load the ARM64 build.
+        run: >-
+          ./gradlew --no-daemon :app:assembleRelease
+          -PreactNativeArchitectures=arm64-v8a -Pexpo.useLegacyPackaging=true
       - name: Verify release APK and embedded JavaScript
         shell: bash
         env:
@@ -359,6 +363,20 @@ jobs:
             'lib/arm64-v8a/libnoteriv_git.so' 'lib/arm64-v8a/libonyx_pen_touch_reader.so' 'lib/arm64-v8a/libdigitalink.so'
           mkdir -p ../bundles
           cp "$apk" ../bundles/Noteriv-android-arm64.apk
+      - name: Enable Android emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify the ARM64 APK starts
+        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          script: bash phone/scripts/check-android-launch.sh bundles/Noteriv-android-arm64.apk
       - name: Upload installable APK
         id: apk
         uses: actions/upload-artifact@v7

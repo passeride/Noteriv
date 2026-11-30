@@ -123,10 +123,11 @@ On macOS, install the Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim`,
 XCFramework used by the local module. Native build outputs are ignored by Git.
 Expo Go can still open local notes, but cannot execute the native Git module.
 
-`.github/workflows/git-sync.yml` runs core tests, OAuth tests, desktop checks,
-Android native/APK builds, and an unsigned iOS simulator build. Android debug APKs
-are uploaded as workflow artifacts. Platform builds and real GitHub authentication
-must be checked before treating this as a release.
+**Build & Release** (`.github/workflows/release.yml`) runs the Rust and OAuth
+tests alongside desktop installer builds and the unsigned iOS simulator build.
+Branch and pull request runs upload an installable ARM64 Android test APK with
+the JavaScript bundle and native libraries. Tagged releases use the EAS APK job
+when Expo credentials are configured.
 
 ## Reuse and attribution
 

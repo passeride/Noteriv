@@ -2,13 +2,13 @@
 //! Conflicts stay in the Git index until the user explicitly resolves them.
 mod plugin_vault;
 mod recovery;
-pub use recovery::{deleted_files, recover_file};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fs2::FileExt;
 use git2::{
     build::CheckoutBuilder, CertificateCheckStatus, Cred, Error, FetchOptions, IndexAddOption,
     PushOptions, RemoteCallbacks, Repository, RepositoryState, Signature, StatusOptions,
 };
+pub use recovery::{deleted_files, recover_file};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},

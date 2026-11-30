@@ -42,14 +42,12 @@ fn execute(request: &str) -> Result<Value> {
         "init" => {
             init(path)?;
             if let Some(branch) = req.branch.as_deref() {
-                if !git2::Reference::is_valid_name(&format!("refs/heads/{branch}")) {
-                    return Err(fail("Invalid branch"));
-                }
-                let repo = Repository::open(path)?;
-                if repo.head().is_err() {
-                    repo.set_head(&format!("refs/heads/{branch}"))?;
-                }
+                select_initial_branch(path, branch)?;
             }
+            Ok(json!(true))
+        }
+        "initialBranch" => {
+            select_initial_branch(path, req.branch.as_deref().unwrap_or(""))?;
             Ok(json!(true))
         }
         "identity" => {

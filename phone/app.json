@@ -38,6 +38,7 @@
         }
       ],
       "./plugins/withAndroidDebugBundle.js",
+      "./plugins/withAndroidInk.js",
       "./plugins/withAndroidActivityDelegate.js",
       "./plugins/withAndroidImeInsets.js",
       "./plugins/withMobilePluginShortcuts.js",

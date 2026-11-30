@@ -1,0 +1,24 @@
+apply plugin: 'com.android.library'
+apply plugin: 'expo-module-gradle-plugin'
+
+group = 'expo.modules.noterivink'
+version = '0.1.0'
+
+android {
+  namespace 'expo.modules.noterivink'
+  defaultConfig {
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+}
+
+dependencies {
+  implementation 'com.onyx.android.sdk:onyxsdk-device:1.3.5.3'
+  implementation('com.onyx.android.sdk:onyxsdk-pen:1.5.4.4') {
+    // The SDK also publishes dependencies for its legacy permission, storage and tracing helpers.
+    // TouchHelper and the EPD controller do not use them.
+    exclude group: 'pub.devrel', module: 'easypermissions'
+    exclude group: 'com.tencent', module: 'mmkv'
+    exclude group: 'com.jakewharton.hugo.fix', module: 'hugo-annotations'
+  }
+  implementation 'com.google.mlkit:digital-ink-recognition:19.0.0'
+}

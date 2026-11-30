@@ -1,3 +1,4 @@
+import { pluginEvents } from '@/lib/plugin-events';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
@@ -55,6 +56,8 @@ interface LiveMarkdownEditorProps {
   onLinkPress?: (url: string) => void;
   onWikiLinkPress?: (name: string) => void;
   onToggleTask?: (line: number) => void;
+  onWritingSelection?: (range: SelectionRange | null) => void;
+  onScrollSettled?: () => void;
 }
 
 type AbsoluteSelection = SelectionRange;
@@ -355,6 +358,8 @@ export default function LiveMarkdownEditor({
   onLinkPress,
   onWikiLinkPress,
   onToggleTask,
+  onWritingSelection,
+  onScrollSettled,
 }: LiveMarkdownEditorProps) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -370,6 +375,7 @@ export default function LiveMarkdownEditor({
   const [activeSelection, setActiveSelection] = useState<AbsoluteSelection | null>(
     null
   );
+  useEffect(() => { onWritingSelection?.(activeSelection); }, [activeSelection, onWritingSelection]);
   const [editingText, setEditingText] = useState('');
   const [localSelection, setLocalSelection] = useState<SelectionRange>({
     start: 0,
@@ -436,6 +442,15 @@ export default function LiveMarkdownEditor({
     kind: 'enter';
   } | null>(null);
   const activeSegmentRef = useRef<LiveMarkdownSegment | null>(null);
+  useEffect(() => {
+    if (!notePath || !onWritingSelection) return;
+    const subscription = pluginEvents.addListener('selection', ({ path, range }) => {
+      if (path !== notePath || !activeSegmentRef.current) return;
+      pendingSelectionRef.current = range;
+      setActiveSelection(range);
+    });
+    return () => subscription.remove();
+  }, [notePath, onWritingSelection]);
   const suppressNextNativeTextChangeRef = useRef(false);
   const shouldFocusInputRef = useRef(false);
   const baseContainerHeightRef = useRef(0);
@@ -1600,6 +1615,8 @@ export default function LiveMarkdownEditor({
           keyboardShouldPersistTaps="always"
           showsVerticalScrollIndicator
           onScroll={handleListScroll}
+          onScrollEndDrag={onScrollSettled}
+          onMomentumScrollEnd={onScrollSettled}
           onScrollToIndexFailed={handleAnchorScrollFailure}
           scrollEventThrottle={16}
         />

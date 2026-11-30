@@ -1,4 +1,7 @@
-import { pluginEvents } from '@/lib/plugin-events';
+import { pluginEvents, setPluginSelection } from '@/lib/plugin-events';
+import { androidInk, isBoox } from '@/lib/android-ink';
+import { insertHandwriting, type InkSelection } from '@/lib/handwriting';
+import HandwritingSheet from '@/components/HandwritingSheet';
 import { PluginStatusBar, usePluginCommands } from '@/components/MobilePluginHost';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
@@ -85,6 +88,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     currentFile,
     content,
     setContent,
+    applyPluginEdit,
     setCurrentFile,
     saveFile,
     flushFile,
@@ -114,6 +118,10 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
   const [startCreating, setStartCreating] = useState(false);
   const [detailsVisible, setDetailsVisible] = useState(false);
   const [menuVisible, setMenuVisible] = useState(false);
+  const [inkTarget, setInkTarget] = useState<{
+    vaultId: string; path: string; content: string; selection?: InkSelection;
+  }>();
+  const eInkEnabled = isBoox && settings.booxEink;
   const [renameVisible, setRenameVisible] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [focusMode, setFocusMode] = useState(false);
@@ -365,10 +373,12 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
       }
     },
     onEndDrag: () => {
-      headerTravel.value = withTiming(!scrollingUp.value && headerTravel.value >= headerHeight / 2 ? headerHeight : 0, { duration: 140 });
+      const target = !scrollingUp.value && headerTravel.value >= headerHeight / 2 ? headerHeight : 0;
+      headerTravel.value = eInkEnabled ? target : withTiming(target, { duration: 140 });
     },
     onMomentumEnd: () => {
-      headerTravel.value = withTiming(!scrollingUp.value && headerTravel.value >= headerHeight / 2 ? headerHeight : 0, { duration: 140 });
+      const target = !scrollingUp.value && headerTravel.value >= headerHeight / 2 ? headerHeight : 0;
+      headerTravel.value = eInkEnabled ? target : withTiming(target, { duration: 140 });
     },
   });
   const readingHeaderStyle = useAnimatedStyle(() => ({
@@ -397,6 +407,48 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
   const newEntry = () => { setStartCreating(true); openFiles(); };
   const canSwipeFiles = !!vault && !overlay && !menuVisible && Platform.OS !== 'web';
   const hasMarkdownNote = !!displayedPath && !loadingNote && !isBoard;
+  const canWriteInk = !!androidInk && !!vault && hasMarkdownNote &&
+    currentFile === displayedPath && /\.(md|markdown)$/i.test(displayedPath);
+  const writingSelection = useRef<{ path: string | null | undefined; mode: string; range: InkSelection | null } | null>(null);
+  const writingMode = usesLiveEditor ? 'live' : isEditing ? 'source' : 'read';
+  const rememberWritingSelection = useCallback((range: InkSelection | null) => {
+    writingSelection.current = { path: displayedPath, mode: writingMode, range };
+  }, [displayedPath, writingMode]);
+
+  const launchHandwriting = () => {
+    if (!canWriteInk || !vault || !displayedPath) return;
+    const current = writingSelection.current;
+    const selection = current?.path === displayedPath && current.mode === writingMode && writingMode !== 'read'
+      ? current.range ?? undefined : undefined;
+    Keyboard.dismiss();
+    setMenuVisible(false);
+    setInkTarget({ vaultId: vault.id, path: displayedPath, content, selection });
+  };
+  const closeHandwriting = useCallback(() => setInkTarget(undefined), []);
+  const applyHandwriting = (text: string) => {
+    if (!inkTarget || inkTarget.vaultId !== vault?.id) return false;
+    const updated = insertHandwriting(inkTarget.content, text, inkTarget.selection);
+    if (!applyPluginEdit(inkTarget.path, inkTarget.content, updated.content)) return false;
+    const range = { start: updated.caret, end: updated.caret };
+    if (inkTarget.selection) setPluginSelection(inkTarget.path, range);
+    if (inkTarget.selection) pluginEvents.emit('selection', { path: inkTarget.path, range });
+    closeHandwriting();
+    return true;
+  };
+
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const refreshBoox = useCallback((full: boolean) => {
+    clearTimeout(refreshTimer.current);
+    void androidInk?.refreshDisplay(full).catch(error => console.warn('BOOX display refresh failed', error));
+  }, []);
+  const scheduleBooxRefresh = useCallback(() => {
+    clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(() => refreshBoox(false), 280);
+  }, [refreshBoox]);
+  useFocusEffect(useCallback(() => {
+    if (eInkEnabled && displayedPath && hasMarkdownNote && !inkTarget) scheduleBooxRefresh();
+    return () => clearTimeout(refreshTimer.current);
+  }, [displayedPath, eInkEnabled, hasMarkdownNote, inkTarget, scheduleBooxRefresh, workspace.viewMode]));
   const setNoteFontSize = useCallback((size: number) => {
     const nextSize = clampNoteFontSize(size);
     if (nextSize !== settings.fontSize) void updateSettings({ fontSize: nextSize });
@@ -481,6 +533,11 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
       if (flushFile()) router.push({ pathname: '/plugins', params: { action: 'sources' } });
     } }] : []),
     ...libraryCommands,
+    ...(canWriteInk ? [{ label: 'Handwriting: Insert into note', run: launchHandwriting }] : []),
+    ...(androidInk ? [{ label: 'Handwriting settings', run: () => {
+      if (flushFile()) router.push({ pathname: '/settings', params: { section: 'writing' } });
+    } }] : []),
+    ...(isBoox ? [{ label: 'BOOX: Refresh e-ink display', run: () => refreshBoox(true) }] : []),
     ...(hasMarkdownNote ? [
       { label: 'Increase note font size', run: () => setNoteFontSize(settings.fontSize + 1) },
       { label: 'Decrease note font size', run: () => setNoteFontSize(settings.fontSize - 1) },
@@ -592,6 +649,17 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
               <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>Save note</Text>
             </TouchableOpacity>}
           </>}
+          {canWriteInk && <TouchableOpacity style={styles.menuItem} onPress={launchHandwriting}>
+            <Ionicons name="pencil-outline" size={20} color={colors.accent} />
+            <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>Handwriting</Text>
+          </TouchableOpacity>}
+          {isBoox && <TouchableOpacity style={styles.menuItem} onPress={() => {
+            setMenuVisible(false);
+            refreshBoox(true);
+          }}>
+            <Ionicons name="refresh-outline" size={20} color={colors.accent} />
+            <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>Refresh e-ink display</Text>
+          </TouchableOpacity>}
           {vault?.gitRemote && <TouchableOpacity style={styles.menuItem} onPress={() => { setMenuVisible(false); openSyncStatus(); }}>
             <Ionicons name="sync-outline" size={20} color={colors.accent} />
             <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>Sync status</Text>
@@ -764,6 +832,8 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
               onLinkPress={handleLiveLink}
               onWikiLinkPress={openNoteLink}
               onToggleTask={handleLiveTask}
+              onWritingSelection={canWriteInk ? rememberWritingSelection : undefined}
+              onScrollSettled={eInkEnabled ? scheduleBooxRefresh : undefined}
             />
           ) : isEditing ? (
             <MarkdownEditor
@@ -772,6 +842,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
               onChange={setContent}
               fontSize={fontSize}
               wordWrap={settings.wordWrap}
+              onWritingSelection={canWriteInk ? rememberWritingSelection : undefined}
               pinchGesture={pinch}
               sideSwipe={bodySwipe}
               onPullDown={pullDownCommands}
@@ -791,6 +862,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
               showLocation
               headerInset={collapsibleHeader ? headerHeight : undefined}
               onScroll={collapsibleHeader ? readingScroll : undefined}
+              onScrollSettled={eInkEnabled ? scheduleBooxRefresh : undefined}
               onPullDown={pullDownCommands}
               hideReadingMetadata={settings.hideReadingMetadata}
               anchor={anchor ?? undefined}
@@ -899,6 +971,14 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
           commands={commands} vaultPath={vault.path} onClose={closeOverlay} onFileSelect={openNote}
           draft={isDirty && currentFile ? { path: currentFile, text: content } : undefined} />
       )}
+      {inkTarget && <HandwritingSheet
+        language={settings.handwritingLanguage}
+        useBooxPen={isBoox && settings.booxPen}
+        precedingText={inkTarget.selection ? inkTarget.content.slice(Math.max(0, inkTarget.selection.start - 20), inkTarget.selection.start) : ''}
+        replacesSelection={!!inkTarget.selection && inkTarget.selection.start !== inkTarget.selection.end}
+        onClose={closeHandwriting}
+        onInsert={applyHandwriting}
+      />}
       {overlay !== 'files' && !syncStatusVisible && <SyncToast message={syncMessage} />}
       {vault?.gitRemote && syncStatusVisible && (
         <SyncStatusSheet vaultPath={vault.path} busy={syncBusy} syncMessage={syncMessage} onSync={() => void syncVault()}

@@ -9,6 +9,13 @@ on:
       - 'packages/git-client/**'
       - 'packages/plugin-catalog/**'
       - '.github/workflows/android-apk.yml'
+  pull_request:
+    paths:
+      - 'phone/**'
+      - 'crates/noteriv-git/**'
+      - 'packages/git-client/**'
+      - 'packages/plugin-catalog/**'
+      - '.github/workflows/android-apk.yml'
   workflow_dispatch:
 
 permissions:
@@ -92,7 +99,8 @@ jobs:
             echo 'Expected a non-debuggable release APK'
             exit 1
           fi
-          unzip -t "$apk" 'assets/index.android.bundle' 'lib/arm64-v8a/libreactnative.so' 'lib/arm64-v8a/libnoteriv_git.so'
+          unzip -t "$apk" 'assets/index.android.bundle' 'lib/arm64-v8a/libreactnative.so' \
+            'lib/arm64-v8a/libnoteriv_git.so' 'lib/arm64-v8a/libonyx_pen_touch_reader.so' 'lib/arm64-v8a/libdigitalink.so'
           mkdir -p ../bundles
           cp "$apk" ../bundles/Noteriv-android-arm64.apk
       - name: Upload installable APK

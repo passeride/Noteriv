@@ -3,6 +3,9 @@ import { AppSettings } from '@/types';
 import { getItem, setItem, KEYS } from './storage';
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  handwritingLanguage: 'no',
+  booxEink: true,
+  booxPen: true,
   autoSaveInterval: 30,
   spellCheck: true,
   accentColor: '#89b4fa',

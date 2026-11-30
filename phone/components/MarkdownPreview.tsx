@@ -41,6 +41,7 @@ interface MarkdownPreviewProps {
   notePath?: string;
   headerInset?: number;
   onScroll?: ReturnType<typeof useAnimatedScrollHandler>;
+  onScrollSettled?: () => void;
   onPullDown?: () => void;
   pinchGesture?: PinchGesture;
   sideSwipe?: PanGesture;
@@ -744,6 +745,7 @@ export default function MarkdownPreview({
   headerInset = 0,
   showLocation,
   onScroll,
+  onScrollSettled,
   onPullDown,
   pinchGesture,
   sideSwipe,
@@ -1207,6 +1209,8 @@ export default function MarkdownPreview({
     <Animated.ScrollView
       ref={scrollRef}
       onScroll={handleScroll}
+      onScrollEndDrag={onScrollSettled}
+      onMomentumScrollEnd={onScrollSettled}
       scrollEventThrottle={16}
       style={[styles.container, { backgroundColor: colors.bgPrimary }]}
       contentContainerStyle={[styles.contentContainer, { paddingHorizontal: metrics.contentPadding, paddingTop: 16 + headerInset }]}

@@ -43,6 +43,7 @@ import QuickLauncher, { type EditorCommand } from '@/components/QuickLauncher';
 import NoteDetails from '@/components/NoteDetails';
 import SyncStatusSheet from '@/components/SyncStatusSheet';
 import SyncToast from '@/components/SyncToast';
+import { usePluginUpdateCommands } from '@/components/PluginUpdateNotice';
 import MarkdownPreview from '@/components/MarkdownPreview';
 import AttachmentPreview from '@/components/AttachmentPreview';
 import { filePreviewKind } from '@/lib/file-preview';
@@ -470,8 +471,10 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     }
   };
   const pluginCommands = usePluginCommands();
+  const extensionUpdateCommands = usePluginUpdateCommands();
   const commands: EditorCommand[] = [
     ...pluginCommands,
+    ...extensionUpdateCommands,
     ...(vault ? [{ label: 'Install plugin from folder', run: () => {
       if (flushFile()) router.push({ pathname: '/plugins', params: { action: 'install' } });
     } }, { label: 'GitHub plugin sources', run: () => {

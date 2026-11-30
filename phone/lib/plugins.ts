@@ -1,7 +1,7 @@
 import {
-  COMMUNITY_SOURCE, PLUGIN_SOURCES_PATH, fetchPluginCatalog, installCatalogPlugin, isCatalogUpdate,
-  parsePluginSource, parseStoredPluginSources, sourceKey,
-  type CatalogPlugin, type PluginSource,
+  COMMUNITY_SOURCE, PLUGIN_SOURCES_PATH, fetchPluginCatalogs, installVaultCatalogPlugin, findCatalogUpdates, catalogPluginKey, pluginSourceLabel,
+  parsePluginSource, parseStoredPluginSources, samePluginSource, sourceKey,
+  type CatalogPlugin, type PluginSource, type PluginCatalogs,
 } from '../../packages/plugin-catalog/catalog';
 import { Directory, File } from 'expo-file-system';
 import { vaultFileUri } from '@/lib/sync-state';
@@ -170,8 +170,8 @@ export async function installLocalPlugin(vaultPath: string): Promise<PluginManif
 
 // --- GitHub plugin sources ---
 
-export { COMMUNITY_SOURCE, fetchPluginCatalog, isCatalogUpdate, parsePluginSource, sourceKey };
-export type { CatalogPlugin, PluginSource };
+export { COMMUNITY_SOURCE, fetchPluginCatalogs, findCatalogUpdates, catalogPluginKey, pluginSourceLabel, parsePluginSource, samePluginSource, sourceKey };
+export type { CatalogPlugin, PluginSource, PluginCatalogs };
 
 export async function loadPluginSources(vaultPath: string): Promise<PluginSource[]> {
   return parseStoredPluginSources(await readFile(vaultFileUri(vaultPath, PLUGIN_SOURCES_PATH)));
@@ -183,40 +183,25 @@ export function savePluginSources(vaultPath: string, sources: PluginSource[]): v
   }
 }
 
-const pendingInstalls = new Set<string>();
-
 export async function installCommunityPlugin(vaultPath: string, entry: CatalogPlugin, update = false): Promise<void> {
+  if (!samePluginSource(entry.source, COMMUNITY_SOURCE) &&
+      !(await loadPluginSources(vaultPath)).some(source => samePluginSource(source, entry.source))) {
+    throw new Error("This plugin source is no longer configured.");
+  }
+
   const plugins = vaultFileUri(vaultPath, PLUGINS_DIR);
   const target = vaultFileUri(vaultPath, `${PLUGINS_DIR}/${entry.id}`);
   const stage = vaultFileUri(vaultPath, `.noteriv/.plugin-install-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const backup = stage + '-previous';
-  const manifestPath = target + '/manifest.json';
-  const hasPlugin = () => readDir(plugins).some(file => file.name.toLowerCase() === entry.id.toLowerCase());
-  if (pendingInstalls.has(target)) throw new Error('This plugin is already being installed or updated.');
-  pendingInstalls.add(target);
-  try {
-    const previous = update ? await readFile(manifestPath) : null;
-    if (update && (!previous || !isCatalogUpdate(JSON.parse(previous), entry))) {
-      throw new Error('No newer version is available from this source.');
-    }
-    await installCatalogPlugin(entry, {
-      hasPlugin,
-      createStage: () => createDir(plugins) && createDir(stage),
-      write: (name, content) => writeFile(`${stage}/${name}`, content),
-      async publish() {
-        if (!update) return !hasPlugin() && movePath(stage, target);
-        if (await readFile(manifestPath) !== previous || !movePath(target, backup)) return false;
-        if (movePath(stage, target)) {
-          deleteDir(backup);
-          return true;
-        }
-        if (!movePath(backup, target)) throw new Error('Unable to restore the previous plugin. Backup: ' + backup);
-        return false;
-      },
-      discardStage: () => deleteDir(stage),
-    }, update);
-    pluginEvents.emit('config', vaultPath);
-  } finally {
-    pendingInstalls.delete(target);
-  }
+  await installVaultCatalogPlugin(entry, {
+    target, stage, backup,
+    hasPlugin: () => readDir(plugins).some(file => file.name.toLowerCase() === entry.id.toLowerCase()),
+    createStage: () => createDir(plugins) && createDir(stage),
+    write: (name, content) => writeFile(`${stage}/${name}`, content),
+    readInstalledManifest: () => readFile(target + '/manifest.json'),
+    move: movePath,
+    discardStage: () => deleteDir(stage),
+    discardBackup: () => deleteDir(backup),
+  }, update);
+  pluginEvents.emit('config', vaultPath);
 }

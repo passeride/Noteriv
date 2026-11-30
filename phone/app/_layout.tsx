@@ -8,6 +8,7 @@ import { StatusBar } from 'expo-status-bar';
 import { AppState } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import 'react-native-reanimated';
+import { PluginUpdateProvider } from '@/components/PluginUpdateNotice';
 import { MobilePluginHost } from '@/components/MobilePluginHost';
 
 export const unstable_settings = { anchor: 'index' };
@@ -101,7 +102,7 @@ function ThemedNavigation() {
           name="plugins"
           options={{
             presentation: 'modal',
-            title: 'Plugins',
+            title: 'Extensions',
             headerStyle: { backgroundColor: colors.bgSecondary },
             headerTintColor: colors.textPrimary,
           }}
@@ -217,7 +218,9 @@ export default function RootLayout() {
       <AppProvider>
         <SaveOnBackground />
         <AppThemeWrapper>
-          <MobilePluginHost><ThemedNavigation /></MobilePluginHost>
+          <MobilePluginHost>
+            <PluginUpdateProvider><ThemedNavigation /></PluginUpdateProvider>
+          </MobilePluginHost>
         </AppThemeWrapper>
       </AppProvider>
     </GestureHandlerRootView>

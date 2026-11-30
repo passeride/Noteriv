@@ -28,6 +28,20 @@ export function sourceKey(source: PluginSource): string {
   return source.repository.toLowerCase() + "@" + source.branch;
 }
 
+export function samePluginSource(source: unknown, expected: PluginSource): boolean {
+  return isRecord(source) && typeof source.repository === "string" && typeof source.branch === "string" &&
+    sourceKey({ repository: source.repository, branch: source.branch }) === sourceKey(expected);
+}
+
+export function catalogPluginKey(entry: CatalogPlugin): string {
+  return sourceKey(entry.source) + ":" + entry.id.toLowerCase();
+}
+
+export function pluginSourceLabel(source: PluginSource): string {
+  return sourceKey(source) === sourceKey(COMMUNITY_SOURCE)
+    ? "Noteriv Community" : source.repository + " · " + source.branch;
+}
+
 export type InstalledCatalogPlugin = Pick<CatalogPlugin, "id" | "version" | "name" | "author"> & {
   catalogSource?: PluginSource;
 };
@@ -52,13 +66,30 @@ function compareVersions(a: string, b: string): number {
   return first.length - second.length;
 }
 
-export function isCatalogUpdate(installed: InstalledCatalogPlugin, entry: CatalogPlugin): boolean {
-  if (installed.id !== entry.id || compareVersions(entry.version, installed.version) <= 0) return false;
+function matchesCatalogPlugin(installed: InstalledCatalogPlugin, entry: CatalogPlugin): boolean {
+  if (installed.id !== entry.id) return false;
   const source = installed.catalogSource;
   // Older installations did not save their source. Require their catalog identity to match.
   return source
-    ? typeof source.repository === "string" && typeof source.branch === "string" && sourceKey(source) === sourceKey(entry.source)
+    ? samePluginSource(source, entry.source)
     : installed.name === entry.name && installed.author === entry.author;
+}
+
+export function isCatalogUpdate(installed: InstalledCatalogPlugin, entry: CatalogPlugin): boolean {
+  return matchesCatalogPlugin(installed, entry) && compareVersions(entry.version, installed.version) > 0;
+}
+
+export function findCatalogUpdates(
+  installed: InstalledCatalogPlugin[], catalog: PluginCatalogs,
+): Map<string, CatalogPlugin> {
+  const updates = new Map<string, CatalogPlugin>();
+  for (const plugin of installed) {
+    // A legacy install has no recorded source. Only offer a unique match when the whole catalog was available.
+    if (!plugin.catalogSource && catalog.failedSources.length) continue;
+    const matches = catalog.entries.filter(entry => matchesCatalogPlugin(plugin, entry));
+    if (matches.length === 1 && isCatalogUpdate(plugin, matches[0])) updates.set(plugin.id, matches[0]);
+  }
+  return updates;
 }
 
 export function parsePluginSource(value: string, ref: string): PluginSource {
@@ -197,6 +228,16 @@ export async function fetchPluginCatalog(source: PluginSource, signal?: AbortSig
   return entries;
 }
 
+export type PluginCatalogs = { entries: CatalogPlugin[]; failedSources: PluginSource[] };
+
+export async function fetchPluginCatalogs(sources: PluginSource[], signal?: AbortSignal): Promise<PluginCatalogs> {
+  const results = await Promise.allSettled(sources.map(source => fetchPluginCatalog(source, signal)));
+  return {
+    entries: results.flatMap(result => result.status === "fulfilled" ? result.value : []),
+    failedSources: sources.filter((_, index) => results[index].status === "rejected"),
+  };
+}
+
 export async function downloadCatalogPlugin(entry: CatalogPlugin): Promise<Map<string, string>> {
   function download(file: string, limit: number): Promise<string> {
     const path = entry.dir ? entry.dir + "/" + file : file;
@@ -267,5 +308,61 @@ export async function installCatalogPlugin(entry: CatalogPlugin, io: InstallIO, 
     installed = true;
   } finally {
     if (!installed) await io.discardStage();
+  }
+}
+
+type VaultInstallIO = {
+  hasPlugin: InstallIO["hasPlugin"];
+  createStage: InstallIO["createStage"];
+  write: InstallIO["write"];
+  discardStage: InstallIO["discardStage"];
+  readInstalledManifest: () => string | null | Promise<string | null>;
+  move: (from: string, to: string) => boolean | Promise<boolean>;
+  discardBackup: () => unknown | Promise<unknown>;
+  target: string;
+  stage: string;
+  backup: string;
+};
+
+const pendingVaultInstalls = new Set<string>();
+
+export async function installVaultCatalogPlugin(
+  entry: CatalogPlugin, io: VaultInstallIO, update: boolean,
+): Promise<void> {
+  if (pendingVaultInstalls.has(io.target)) throw new Error("This plugin is already being installed or updated.");
+  pendingVaultInstalls.add(io.target);
+  try {
+    const previous = update ? await io.readInstalledManifest() : null;
+    if (update && (!previous || !isCatalogUpdate(JSON.parse(previous), entry))) {
+      throw new Error("No newer version is available from this source.");
+    }
+    await installCatalogPlugin(entry, {
+      hasPlugin: io.hasPlugin,
+      createStage: io.createStage,
+      write: io.write,
+      discardStage: io.discardStage,
+      async publish() {
+        if (!update) return !await io.hasPlugin() && await io.move(io.stage, io.target);
+        if (await io.readInstalledManifest() !== previous || !await io.move(io.target, io.backup)) return false;
+        let replaced = false;
+        try {
+          replaced = await io.move(io.stage, io.target);
+        } finally {
+          if (!replaced && !await io.move(io.backup, io.target)) {
+            throw new Error("Unable to restore the previous plugin. Backup: " + io.backup);
+          }
+        }
+        if (replaced) {
+          try {
+            await io.discardBackup();
+          } catch {
+            // The replacement is in place. Leave the backup if cleanup fails.
+          }
+        }
+        return replaced;
+      },
+    }, update);
+  } finally {
+    pendingVaultInstalls.delete(io.target);
   }
 }

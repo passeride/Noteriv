@@ -3,8 +3,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import type { PluginInstance } from "@/lib/plugin-api";
 import {
-  COMMUNITY_SOURCE, fetchPluginCatalog, installCommunityPlugin, loadPluginSources,
-  parsePluginSource, savePluginSources, sourceKey, type CatalogPlugin, type PluginSource,
+  COMMUNITY_SOURCE, fetchPluginCatalogs, findCatalogUpdates, catalogPluginKey, pluginSourceLabel, loadPluginSources,
+  parsePluginSource, savePluginSources, samePluginSource, sourceKey, type CatalogPlugin, type PluginSource, type PluginCatalogs,
 } from "@/lib/plugin-api";
 import "@/styles/plugins.css";
 
@@ -14,6 +14,8 @@ interface PluginManagerProps {
   vaultPath: string;
   initialTab?: Tab;
   plugins: PluginInstance[];
+  installingId: string | null;
+  onInstallCatalog: (entry: CatalogPlugin, update: boolean) => Promise<void>;
   onTogglePlugin: (id: string, enabled: boolean) => void;
   onInstallPlugin: () => void;
   onUninstallPlugin: (id: string) => void;
@@ -22,8 +24,10 @@ interface PluginManagerProps {
 
 export default function PluginManagerModal({
   vaultPath,
-  initialTab = "installed",
+  initialTab = "community",
   plugins,
+  installingId,
+  onInstallCatalog,
   onTogglePlugin,
   onInstallPlugin,
   onUninstallPlugin,
@@ -36,21 +40,20 @@ export default function PluginManagerModal({
   const searchRef = useRef<HTMLInputElement>(null);
 
   // Community state
-  const [communityEntries, setCommunityEntries] = useState<CatalogPlugin[]>([]);
+  const [catalog, setCatalog] = useState<PluginCatalogs>({ entries: [], failedSources: [] });
   const [communityLoading, setCommunityLoading] = useState(false);
-  const [communityError, setCommunityError] = useState("");
-  const [installingId, setInstallingId] = useState<string | null>(null);
   const [communitySearch, setCommunitySearch] = useState("");
   const [installError, setInstallError] = useState("");
   const [sources, setSources] = useState<PluginSource[] | null>(null);
-  const [source, setSource] = useState<PluginSource>(COMMUNITY_SOURCE);
+  const [source, setSource] = useState("");
   const [repository, setRepository] = useState("");
   const [branch, setBranch] = useState("main");
   const [sourceError, setSourceError] = useState("");
   const [savingSources, setSavingSources] = useState(false);
   const [reload, setReload] = useState(0);
+  const [sourceLoadFailed, setSourceLoadFailed] = useState(false);
   const sourceOptions = [COMMUNITY_SOURCE, ...(sources ?? [])];
-  const officialSelected = sourceKey(source) === sourceKey(COMMUNITY_SOURCE);
+  const canRemoveSource = !!source && source !== sourceKey(COMMUNITY_SOURCE);
 
   // Focus search on open
   useEffect(() => {
@@ -84,44 +87,38 @@ export default function PluginManagerModal({
     let active = true;
     loadPluginSources(vaultPath).then(
       value => { if (active) setSources(value); },
-      error => { if (active) setSourceError(String(error)); },
+      error => { if (active) { setSourceError(String(error)); setSourceLoadFailed(true); setSources([]); } },
     );
     return () => { active = false; };
   }, [vaultPath]);
 
   useEffect(() => {
-    if (activeTab !== "community") return;
+    if (!sources) return;
     const abort = new AbortController();
     setCommunityLoading(true);
-    setCommunityError("");
-    fetchPluginCatalog(source, abort.signal).then(
-      entries => { if (!abort.signal.aborted) setCommunityEntries(entries); },
-      error => { if (!abort.signal.aborted) setCommunityError(String(error)); },
-    ).finally(() => { if (!abort.signal.aborted) setCommunityLoading(false); });
+    void fetchPluginCatalogs([COMMUNITY_SOURCE, ...sources], abort.signal).then(result => {
+      if (abort.signal.aborted) return;
+      setCatalog(result);
+      setCommunityLoading(false);
+    });
     return () => abort.abort();
-  }, [activeTab, source, reload]);
-
-  function selectSource(next: PluginSource) {
-    setCommunityEntries([]);
-    setInstallError("");
-    if (sourceKey(next) === sourceKey(source)) setReload(count => count + 1);
-    setSource(next);
-  }
+  }, [sources, reload]);
 
   async function editSources(remove = false) {
-    if (!sources || savingSources) return;
+    if (!sources || savingSources || sourceLoadFailed) return;
     setSourceError("");
     setSavingSources(true);
     try {
       const next = remove ? COMMUNITY_SOURCE : parsePluginSource(repository, branch);
       const duplicate = sourceOptions.some(item => sourceKey(item) === sourceKey(next));
       if (remove || !duplicate) {
-        const updated = remove ? sources.filter(item => sourceKey(item) !== sourceKey(source)) : [...sources, next];
+        const updated = remove ? sources.filter(item => sourceKey(item) !== source) : [...sources, next];
         await savePluginSources(vaultPath, updated);
         setSources(updated);
       }
       if (!remove) setRepository("");
-      selectSource(next);
+      if (remove) setSource("");
+      setInstallError("");
     } catch (error) {
       setSourceError(String(error));
     } finally {
@@ -129,24 +126,18 @@ export default function PluginManagerModal({
     }
   }
 
-  const handleInstallCommunity = useCallback(
-    async (entry: CatalogPlugin) => {
-      if (installingId) return;
-      setInstallingId(entry.id);
-      setInstallError("");
-      try {
-        await installCommunityPlugin(vaultPath, entry);
-        await onTogglePlugin(entry.id, true);
-      } catch (error) {
-        setInstallError(String(error));
-      } finally {
-        setInstallingId(null);
-      }
-    },
-    [vaultPath, onTogglePlugin, installingId]
-  );
+  async function handleInstallCommunity(entry: CatalogPlugin, update = false) {
+    if (installingId) return;
+    setInstallError("");
+    try {
+      await onInstallCatalog(entry, update);
+    } catch (error) {
+      setInstallError(String(error));
+    }
+  }
 
-  const isInstalled = (id: string) => plugins.some((p) => p.manifest.id.toLowerCase() === id.toLowerCase());
+  const installed = new Map(plugins.map(({ manifest }) => [manifest.id.toLowerCase(), manifest]));
+  const availableUpdates = findCatalogUpdates(plugins.map(plugin => plugin.manifest).filter(manifest => !sourceLoadFailed || manifest.catalogSource), catalog);
 
   // Filter plugins by search query
   const filteredPlugins = plugins.filter((p) => {
@@ -160,12 +151,12 @@ export default function PluginManagerModal({
     );
   });
 
-  const filteredCommunity = communityEntries.filter((e) =>
-    !communitySearch ||
-    e.name.toLowerCase().includes(communitySearch.toLowerCase()) ||
-    e.description.toLowerCase().includes(communitySearch.toLowerCase()) ||
-    e.author.toLowerCase().includes(communitySearch.toLowerCase())
-  );
+  const filteredCommunity = catalog.entries.filter(entry => {
+    if (source && sourceKey(entry.source) !== source) return false;
+    const query = communitySearch.trim().toLowerCase();
+    return !query || [entry.name, entry.description, entry.author].some(value => value.toLowerCase().includes(query));
+  });
+  const failedSources = catalog.failedSources.filter(item => !source || sourceKey(item) === source);
 
   const handleUninstall = (id: string) => {
     if (confirmUninstall === id) {
@@ -192,7 +183,7 @@ export default function PluginManagerModal({
               <path d="M2 4.5L8 7.5l6-3" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
               <path d="M8 7.5v4.5" stroke="currentColor" strokeWidth="1.2" />
             </svg>
-            <h2 className="pm-title">Plugins</h2>
+            <h2 className="pm-title">Extensions</h2>
           </div>
           <button onClick={onClose} className="pm-close-btn">
             <svg width="14" height="14" viewBox="0 0 14 14">
@@ -222,6 +213,7 @@ export default function PluginManagerModal({
 
         {/* Content */}
         <div className="pm-content">
+          {installError && <div className="pm-plugin-error px-4 py-2" role="alert">{installError}</div>}
           {activeTab === "installed" ? (
             <>
               {/* Search + Install row */}
@@ -247,13 +239,21 @@ export default function PluginManagerModal({
                     </button>
                   )}
                 </div>
-                <button className="pm-install-btn" onClick={onInstallPlugin}>
+                <button className="pm-install-btn" disabled={installingId !== null} onClick={onInstallPlugin}>
                   <svg width="13" height="13" viewBox="0 0 14 14" fill="none">
                     <path d="M7 2v10M2 7h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
                   </svg>
                   Install
                 </button>
+                {plugins.length > 0 && (
+                  <button className="pm-install-btn" disabled={communityLoading || installingId !== null}
+                    onClick={() => setReload(count => count + 1)}>
+                    {communityLoading ? "Checking…" : "Check for updates"}
+                  </button>
+                )}
               </div>
+              {!communityLoading && catalog.failedSources.length > 0 &&
+                <div className="pm-plugin-error px-4 py-2" role="status">Some plugin sources could not be checked.</div>}
 
               {/* Plugin list */}
               {filteredPlugins.length === 0 ? (
@@ -314,7 +314,13 @@ export default function PluginManagerModal({
                       </div>
 
                       <div className="pm-plugin-actions">
-                        <button
+                        {availableUpdates.has(plugin.manifest.id) && (
+                          <button className="pm-community-install-btn" disabled={installingId !== null}
+                            onClick={() => void handleInstallCommunity(availableUpdates.get(plugin.manifest.id)!, true)}>
+                            {installingId === plugin.manifest.id ? "Updating…" : "Update"}
+                          </button>
+                        )}
+                        <button disabled={installingId !== null}
                           className={`st-toggle${plugin.enabled ? " st-toggle-on" : ""}`}
                           onClick={() => onTogglePlugin(plugin.manifest.id, !plugin.enabled)}
                           role="switch"
@@ -326,6 +332,7 @@ export default function PluginManagerModal({
 
                         <button
                           className={`pm-uninstall-btn${confirmUninstall === plugin.manifest.id ? " pm-uninstall-confirm" : ""}`}
+                          disabled={installingId !== null}
                           onClick={() => handleUninstall(plugin.manifest.id)}
                           title={confirmUninstall === plugin.manifest.id ? "Click again to confirm" : "Uninstall plugin"}
                         >
@@ -354,19 +361,15 @@ export default function PluginManagerModal({
                   <select
                     aria-label="Plugin source"
                     className="pm-source-input"
-                    value={sourceKey(source)}
-                    onChange={event => {
-                      const next = sourceOptions.find(item => sourceKey(item) === event.target.value);
-                      if (next) selectSource(next);
-                    }}
+                    value={source}
+                    onChange={event => setSource(event.target.value)}
                   >
+                    <option value="">All sources</option>
                     {sourceOptions.map(item => (
-                      <option key={sourceKey(item)} value={sourceKey(item)}>
-                        {item === COMMUNITY_SOURCE ? "Noteriv Community" : item.repository + " · " + item.branch}
-                      </option>
+                      <option key={sourceKey(item)} value={sourceKey(item)}>{pluginSourceLabel(item)}</option>
                     ))}
                   </select>
-                  {!officialSelected && (
+                  {canRemoveSource && (
                     <button type="button" className="pm-install-btn" disabled={savingSources} onClick={() => void editSources(true)}>
                       Remove source
                     </button>
@@ -377,12 +380,11 @@ export default function PluginManagerModal({
                     value={repository} onChange={event => setRepository(event.target.value)} />
                   <input className="pm-source-input pm-source-branch" aria-label="GitHub branch" placeholder="Branch"
                     value={branch} onChange={event => setBranch(event.target.value)} />
-                  <button type="submit" className="pm-install-btn" disabled={!sources || savingSources || !repository.trim() || !branch.trim()}>
+                  <button type="submit" className="pm-install-btn" disabled={!sources || sourceLoadFailed || savingSources || !repository.trim() || !branch.trim()}>
                     Add source
                   </button>
                 </form>
                 {sourceError && <div className="pm-plugin-error" role="alert">{sourceError}</div>}
-                {installError && <div className="pm-plugin-error" role="alert">{installError}</div>}
               </div>
               <div className="pm-toolbar">
                 <div className="pm-search-wrap">
@@ -408,24 +410,27 @@ export default function PluginManagerModal({
               </div>
 
               <div className="pm-community-list">
-                {communityLoading ? (
+                {!communityLoading && failedSources.length > 0 && (
+                  <div className="pm-community-status pm-community-status-err" role="status">
+                    <span>Could not load {failedSources.map(pluginSourceLabel).join(", ")}.</span>
+                    <button className="pm-community-retry" onClick={() => setReload(count => count + 1)}>Retry</button>
+                  </div>
+                )}
+                {communityLoading || !sources ? (
                   <div className="pm-community-status">
                     <div className="pm-community-spinner" />
                     Loading community plugins...
                   </div>
-                ) : communityError ? (
-                  <div className="pm-community-status pm-community-status-err">
-                    <span>{communityError}</span>
-                    <button className="pm-community-retry" onClick={() => setReload(count => count + 1)}>Retry</button>
-                  </div>
                 ) : filteredCommunity.length === 0 ? (
-                  <div className="pm-community-status">No plugins found.</div>
+                  failedSources.length === 0 && <div className="pm-community-status">No plugins found.</div>
                 ) : (
                   filteredCommunity.map((entry) => {
-                    const installed = isInstalled(entry.id);
+                    const manifest = installed.get(entry.id.toLowerCase());
+                    const differentSource = manifest?.catalogSource && !samePluginSource(manifest.catalogSource, entry.source);
+                    const canUpdate = availableUpdates.get(entry.id) === entry;
                     const installing = installingId === entry.id;
                     return (
-                      <div key={entry.id} className="pm-community-card">
+                      <div key={catalogPluginKey(entry)} className="pm-community-card">
                         <div className="pm-plugin-info">
                           <div className="pm-plugin-header">
                             <span className="pm-plugin-name">{entry.name}</span>
@@ -440,22 +445,22 @@ export default function PluginManagerModal({
                               </svg>
                               {entry.author}
                             </span>
-                            <span className="pm-plugin-id">{entry.id}</span>
+                            <span className="pm-plugin-id">{pluginSourceLabel(entry.source)}</span>
                           </div>
                         </div>
                         <div className="pm-plugin-actions">
-                          {installed ? (
+                          {manifest && !canUpdate ? (
                             <span className="pm-community-installed">
                               <svg width="10" height="10" viewBox="0 0 12 12"><path d="M2 6l3 3 5-6" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                              Installed
+                              {differentSource ? "Installed from another source" : "Installed"}
                             </span>
                           ) : (
                             <button
                               className="pm-community-install-btn"
-                              onClick={() => handleInstallCommunity(entry)}
+                              onClick={() => void handleInstallCommunity(entry, canUpdate)}
                               disabled={installingId !== null}
                             >
-                              {installing ? "Installing..." : "Install"}
+                              {installing ? (canUpdate ? "Updating…" : "Installing…") : canUpdate ? "Update" : "Install"}
                             </button>
                           )}
                         </div>

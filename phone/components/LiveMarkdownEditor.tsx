@@ -23,6 +23,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/context/ThemeContext';
 import InlineMarkdown from '@/components/InlineMarkdown';
 import GitHistoryBlock from '@/components/GitHistoryBlock';
+import MarkdownAttachmentImage from '@/components/MarkdownAttachmentImage';
+import { localMarkdownImage } from '@/lib/markdown-image';
+import { vaultFileUri, vaultRelativePath } from '@/lib/sync-state';
 import { useKeyboardInset } from '@/hooks/useKeyboardInset';
 import {
   findLineFromOffset,
@@ -1511,7 +1514,12 @@ export default function LiveMarkdownEditor({
             />
           );
         case 'paragraph':
-        default:
+        default: {
+          const image = vaultPath && localMarkdownImage(segment.rawText, notePath ? vaultRelativePath(vaultPath, notePath) : '');
+          if (vaultPath && image) {
+            const uri = vaultFileUri(vaultPath, image.path);
+            return <MarkdownAttachmentImage key={uri} uri={uri} alt={image.alt} width={image.width} height={image.height} />;
+          }
           return (
             <InlineMarkdown
               text={segment.rawText}
@@ -1523,6 +1531,7 @@ export default function LiveMarkdownEditor({
               style={{ color: colors.textPrimary, lineHeight }}
             />
           );
+        }
       }
     },
     [

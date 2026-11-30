@@ -4,6 +4,7 @@ import {
   type CatalogPlugin, type PluginSource,
 } from "../../../packages/plugin-catalog/catalog";
 import { relativePathFromVault } from "@/lib/knowledge/path-safety";
+import { readHandwriting } from "../../../packages/document-ocr/vision";
 import type { PathActivity } from "../../../packages/git-client/path-history";
 // ─── Plugin System for Noteriv ───
 // Plugins live in {vaultPath}/.noteriv/plugins/{plugin-id}/
@@ -45,7 +46,9 @@ export interface PluginInstance {
 
 export interface PluginAPI {
   assets: { readText: (name: string) => Promise<string | null> };
+  ocr: { readHandwriting: typeof readHandwriting };
   vault: {
+    createBinary: (path: string, base64: string) => Promise<boolean>;
     readBinary: (path: string) => Promise<Uint8Array | null>;
     gitHistory: (folder?: string) => Promise<PathActivity[]>;
     read: (path: string) => Promise<string | null>;
@@ -470,7 +473,16 @@ export class PluginManager {
           return text;
         },
       },
+      ocr: { readHandwriting },
       vault: {
+        createBinary: async (path: string, content: string) => {
+          if (!window.electronAPI) return false;
+          const result = await window.electronAPI.gitNative<boolean>({
+            action: "pluginVault", operation: "createBinary", dir: manager.vaultPath, path, content,
+          });
+          if (result) manager.emitFile("file-create", `${manager.vaultPath}/${path}`);
+          return result;
+        },
         readBinary: async (path: string) => {
           if (!window.electronAPI) return null;
           const base64 = await window.electronAPI.gitNative<string | null>({

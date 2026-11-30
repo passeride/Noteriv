@@ -26,6 +26,8 @@ import { markdownLinkTarget } from '@/lib/markdown-links';
 import { useTheme } from '@/context/ThemeContext';
 import { parseQuery, executeQuery, parseNoteData, QueryResult } from '@/lib/dataview';
 import GitHistoryBlock from '@/components/GitHistoryBlock';
+import MarkdownAttachmentImage from '@/components/MarkdownAttachmentImage';
+import { localMarkdownImage } from '@/lib/markdown-image';
 import { fileExists, listAllMarkdownFiles, readFile } from '@/lib/file-system';
 import { MobilePluginBlock, usePluginRenderers } from '@/components/MobilePluginHost';
 import { CommandPullIndicator, useCommandPull } from '@/components/CommandPull';
@@ -867,7 +869,14 @@ export default function MarkdownPreview({
           );
         }
 
-        case 'paragraph':
+        case 'paragraph': {
+          const image = vaultPath && localMarkdownImage(block.text, notePath ? vaultRelativePath(vaultPath, notePath) : '');
+          if (vaultPath && image) {
+            const uri = vaultFileUri(vaultPath, image.path);
+            return <View key={index} style={styles.block}>
+              <MarkdownAttachmentImage key={uri} uri={uri} alt={image.alt} width={image.width} height={image.height} />
+            </View>;
+          }
           return (
             <View key={index} style={styles.block}>
               <InlineText
@@ -880,6 +889,8 @@ export default function MarkdownPreview({
               />
             </View>
           );
+
+        }
 
         case 'code_block':
           if (block.language === 'githistory' && vaultPath) {

@@ -135,7 +135,10 @@ import {
 import { getRandomNote } from "@/lib/random-note";
 import { exportToPDF } from "@/lib/pdf-export";
 import { saveSnapshot } from "@/lib/file-recovery";
-import { PluginManager, type PluginInstance, type PluginCommand, type StatusBarItem, type SidebarPanel, type SettingsTab } from "@/lib/plugin-api";
+import {
+  PluginManager, COMMUNITY_SOURCE, fetchPluginCatalogs, findCatalogUpdates, loadPluginSources,
+  type CatalogPlugin, type PluginCatalogs, type PluginInstance, type PluginCommand, type StatusBarItem, type SidebarPanel, type SettingsTab,
+} from "@/lib/plugin-api";
 import PluginSidebarPanel, { PluginPanelIcon } from "@/components/PluginSidebarPanel";
 import { BUILT_IN_THEMES, applyTheme, loadCustomThemes } from "@/lib/theme-utils";
 import { loadSnippets, refreshSnippets, type CSSSnippet } from "@/lib/css-snippets";
@@ -350,8 +353,8 @@ function Home() {
 
   // Ecosystem
   const [showPluginManager, setShowPluginManager] = useState(false);
-  const [pluginManagerTab, setPluginManagerTab] = useState<"installed" | "community">("installed");
-  const openPlugins = useCallback((tab: "installed" | "community" = "installed") => {
+  const [pluginManagerTab, setPluginManagerTab] = useState<"installed" | "community">("community");
+  const openPlugins = useCallback((tab: "installed" | "community" = "community") => {
     setPluginManagerTab(tab);
     setShowPluginManager(true);
   }, []);
@@ -794,6 +797,34 @@ function Home() {
 
   const pluginVaultPath = activeVault?.path;
   const pluginLifecycle = useRef(Promise.resolve());
+  const [startupCatalog, setStartupCatalog] = useState<{ path: string; catalog: PluginCatalogs }>();
+  const [dismissedUpdatePath, setDismissedUpdatePath] = useState<string>();
+  const [catalogOperation, setCatalogOperation] = useState<{ path: string; id: string }>();
+  const installingId = catalogOperation?.path === pluginVaultPath ? catalogOperation?.id ?? null : null;
+  const extensionUpdates = useMemo(() => startupCatalog?.path === pluginVaultPath && startupCatalog
+    ? [...findCatalogUpdates(pluginInstances.map(plugin => plugin.manifest), startupCatalog.catalog).values()] : [],
+  [startupCatalog, pluginVaultPath, pluginInstances]);
+  const nextExtensionUpdate = extensionUpdates[0];
+
+  const installCatalogEntry = useCallback((entry: CatalogPlugin, update: boolean) => {
+    if (!pluginVaultPath || installingId) return Promise.reject(new Error("Another plugin operation is in progress."));
+    const operation = { path: pluginVaultPath, id: entry.id };
+    setCatalogOperation(operation);
+    const task = pluginLifecycle.current.then(async () => {
+      const manager = pluginManagerRef.current;
+      if (manager?.vaultPath !== pluginVaultPath) throw new Error("The plugin vault is no longer active.");
+      await manager.installFromCatalog(entry, update);
+      if (pluginManagerRef.current === manager) setPluginInstances(manager.getPlugins());
+    });
+    pluginLifecycle.current = task.catch(() => {});
+    return task.finally(() => setCatalogOperation(previous => previous === operation ? undefined : previous));
+  }, [pluginVaultPath, installingId]);
+
+  const applyExtensionUpdate = (entry: CatalogPlugin) =>
+    installCatalogEntry(entry, true)
+      .then(() => showStatusNote(`Updated ${entry.name} to v${entry.version}`))
+      .catch(error => showStatusNote(error instanceof Error ? error.message : String(error)));
+
   const emitPluginFile = useCallback((event: 'file-open' | 'file-save' | 'file-create' | 'file-delete', path: string) => {
     pluginManagerRef.current?.emitFile(event, path);
   }, []);
@@ -844,6 +875,17 @@ function Home() {
     };
     pm.setUIChangeHandler(refresh);
     pm.setNoticeHandler((message, duration = 4000) => { if (current) showStatusNote(message, duration); });
+    const abort = new AbortController();
+    const updateTimer = setTimeout(() => {
+      void (async () => {
+        const installed = await pm.getInstalledPlugins();
+        if (!current || !installed.length) return;
+        const sources = await loadPluginSources(pluginVaultPath);
+        if (!current) return;
+        const catalog = await fetchPluginCatalogs([COMMUNITY_SOURCE, ...sources], abort.signal);
+        if (current) setStartupCatalog({ path: pluginVaultPath, catalog });
+      })().catch(() => {});
+    }, 1200);
     pluginLifecycle.current = pluginLifecycle.current.then(async () => {
       if (!current) return;
       pluginManagerRef.current = pm;
@@ -857,6 +899,8 @@ function Home() {
     }).catch(() => {});
     return () => {
       current = false;
+      clearTimeout(updateTimer);
+      abort.abort();
       if (pluginManagerRef.current === pm) pluginManagerRef.current = null;
       setPluginUI({ commands: [], statusBarItems: [], sidebarPanels: [], settingsTabs: [] });
       setPluginInstances([]);
@@ -3601,7 +3645,13 @@ function Home() {
           })}
           platform={platform}
           recentActions={recentCommands}
-          pluginCommands={pluginUI.commands}
+          pluginCommands={[
+            ...pluginUI.commands,
+            ...(!installingId ? extensionUpdates.map(entry => ({
+              id: "noteriv-update:" + entry.id, name: "Update extension · " + entry.name,
+              callback: () => applyExtensionUpdate(entry),
+            })) : []),
+          ]}
           onExecute={handleCommandExecute}
           onRunPluginCommand={runPluginCommand}
           onRecent={handleRecentCommand}
@@ -3710,6 +3760,20 @@ function Home() {
           onClose={() => setDecorationTarget(undefined)} />
       )}
 
+      {nextExtensionUpdate && dismissedUpdatePath !== pluginVaultPath && !showPluginManager && (
+        <div className="plugin-update-notice">
+          <span role="status">{nextExtensionUpdate.name} v{nextExtensionUpdate.version} available
+            {extensionUpdates.length > 1 && ` · ${extensionUpdates.length - 1} more`}
+          </span>
+          <button className="pm-community-install-btn" disabled={installingId !== null}
+            onClick={() => void applyExtensionUpdate(nextExtensionUpdate)}>
+            {installingId === nextExtensionUpdate.id ? "Updating…" : "Update"}
+          </button>
+          <button className="pm-close-btn" aria-label="Dismiss extension updates"
+            onClick={() => setDismissedUpdatePath(pluginVaultPath)}>×</button>
+        </div>
+      )}
+
       {/* Plugin manager */}
       {showPluginManager && activeVault && (
         <PluginManagerModal
@@ -3717,6 +3781,8 @@ function Home() {
           initialTab={pluginManagerTab}
           vaultPath={activeVault.path}
           plugins={pluginInstances}
+          installingId={installingId}
+          onInstallCatalog={installCatalogEntry}
           onTogglePlugin={async (id, enabled) => {
             const pm = pluginManagerRef.current;
             if (pm) {

@@ -19,11 +19,15 @@ import {
   type CatalogPlugin,
   type PluginSource,
   COMMUNITY_SOURCE,
-  fetchPluginCatalog,
-  isCatalogUpdate,
+  fetchPluginCatalogs,
+  findCatalogUpdates,
+  catalogPluginKey,
+  pluginSourceLabel,
+  type PluginCatalogs,
   loadPluginSources,
   parsePluginSource,
   savePluginSources,
+  samePluginSource,
   sourceKey,
   getInstalledPlugins,
   getEnabledPluginIds,
@@ -45,23 +49,20 @@ export default function PluginsScreen() {
   const { colors } = useTheme();
 
   const { action } = useLocalSearchParams<{ action?: string }>();
-  const [activeTab, setActiveTab] = useState<Tab>(action === 'sources' ? 'community' : 'installed');
+  const [activeTab, setActiveTab] = useState<Tab>(action === 'install' ? 'installed' : 'community');
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
-  const [communityPlugins, setCommunityPlugins] = useState<CatalogPlugin[]>([]);
+  const [catalog, setCatalog] = useState<PluginCatalogs>({ entries: [], failedSources: [] });
   const [loadingCommunity, setLoadingCommunity] = useState(false);
-  const [updateEntries, setUpdateEntries] = useState<CatalogPlugin[]>([]);
-  const [checkingUpdates, setCheckingUpdates] = useState(false);
-  const [updatesUnavailable, setUpdatesUnavailable] = useState(false);
   const [installingId, setInstallingId] = useState<string | null>(null);
-  const [catalogError, setCatalogError] = useState('');
   const [sources, setSources] = useState<PluginSource[] | null>(null);
-  const [source, setSource] = useState<PluginSource>(COMMUNITY_SOURCE);
+  const [source, setSource] = useState('');
   const [repository, setRepository] = useState('');
   const [branch, setBranch] = useState('main');
   const [sourceError, setSourceError] = useState('');
   const [reload, setReload] = useState(0);
+  const [sourceLoadFailed, setSourceLoadFailed] = useState(false);
   const sourceOptions = [COMMUNITY_SOURCE, ...(sources ?? [])];
-  const officialSelected = sourceKey(source) === sourceKey(COMMUNITY_SOURCE);
+  const canRemoveSource = !!source && source !== sourceKey(COMMUNITY_SOURCE);
 
   const vaultPath = vault?.path ?? '';
 
@@ -87,65 +88,46 @@ export default function PluginsScreen() {
     if (!vaultPath) return;
     let active = true;
     setSources(null);
-    setSource(COMMUNITY_SOURCE);
+    setSourceLoadFailed(false);
+    setSourceError('');
+    setSource('');
+    setCatalog({ entries: [], failedSources: [] });
     loadPluginSources(vaultPath).then(
       value => { if (active) setSources(value); },
-      error => { if (active) setSourceError(String(error)); },
+      error => { if (active) { setSourceError(String(error)); setSourceLoadFailed(true); setSources([]); } },
     );
     return () => { active = false; };
   }, [vaultPath]);
 
   useEffect(() => {
-    if (!vaultPath || activeTab !== 'community') return;
+    if (!vaultPath || !sources) return;
     const abort = new AbortController();
     setLoadingCommunity(true);
-    setCatalogError('');
-    fetchPluginCatalog(source, abort.signal).then(
-      entries => { if (!abort.signal.aborted) setCommunityPlugins(entries); },
-      error => { if (!abort.signal.aborted) setCatalogError(String(error)); },
-    ).finally(() => { if (!abort.signal.aborted) setLoadingCommunity(false); });
+    void fetchPluginCatalogs([COMMUNITY_SOURCE, ...sources], abort.signal).then(result => {
+      if (abort.signal.aborted) return;
+      setCatalog(result);
+      setLoadingCommunity(false);
+    });
     return () => abort.abort();
-  }, [activeTab, source, reload, vaultPath]);
-
-  useEffect(() => {
-    if (!vaultPath || activeTab !== 'installed' || !sources || !plugins.length) return;
-    const abort = new AbortController();
-    setCheckingUpdates(true);
-    setUpdatesUnavailable(false);
-    setUpdateEntries([]);
-    void Promise.allSettled([COMMUNITY_SOURCE, ...sources].map(item => fetchPluginCatalog(item, abort.signal)))
-      .then(results => {
-        if (abort.signal.aborted) return;
-        setUpdatesUnavailable(results.some(result => result.status === 'rejected'));
-        setUpdateEntries(results.flatMap(result => result.status === 'fulfilled' ? result.value : []));
-        setCheckingUpdates(false);
-      });
-    return () => abort.abort();
-  }, [activeTab, sources, vaultPath, plugins.length, reload]);
+  }, [sources, reload, vaultPath]);
 
   useEffect(() => {
     if (action === 'sources') setActiveTab('community');
   }, [action]);
 
-  function selectSource(next: PluginSource) {
-    setCommunityPlugins([]);
-    if (sourceKey(next) === sourceKey(source)) setReload(count => count + 1);
-    setSource(next);
-  }
-
   function editSources(remove = false) {
-    if (!sources || !vaultPath) return;
+    if (!sources || !vaultPath || sourceLoadFailed) return;
     setSourceError('');
     try {
       const next = remove ? COMMUNITY_SOURCE : parsePluginSource(repository, branch);
       const duplicate = sourceOptions.some(item => sourceKey(item) === sourceKey(next));
       if (remove || !duplicate) {
-        const updated = remove ? sources.filter(item => sourceKey(item) !== sourceKey(source)) : [...sources, next];
+        const updated = remove ? sources.filter(item => sourceKey(item) !== source) : [...sources, next];
         savePluginSources(vaultPath, updated);
         setSources(updated);
       }
       if (!remove) setRepository('');
-      selectSource(next);
+      if (remove) setSource('');
     } catch (error) {
       setSourceError(String(error));
     }
@@ -224,10 +206,9 @@ export default function PluginsScreen() {
   }, [action, vaultPath, importPlugin]);
 
   const installedManifests = new Map(plugins.map(plugin => [plugin.manifest.id.toLowerCase(), plugin.manifest]));
-  const availableUpdates = new Map(plugins.map(({ manifest }) => {
-    const matches = updateEntries.filter(entry => isCatalogUpdate(manifest, entry));
-    return [manifest.id, matches.length === 1 ? matches[0] : undefined] as const;
-  }));
+  const availableUpdates = findCatalogUpdates(plugins.map(plugin => plugin.manifest).filter(manifest => !sourceLoadFailed || manifest.catalogSource), catalog);
+  const communityPlugins = catalog.entries.filter(entry => !source || sourceKey(entry.source) === source);
+  const failedSources = catalog.failedSources.filter(item => !source || sourceKey(item) === source);
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
@@ -259,11 +240,11 @@ export default function PluginsScreen() {
           </TouchableOpacity>
           {plugins.length > 0 && (
             <TouchableOpacity accessibilityRole="button" onPress={() => setReload(count => count + 1)}
-              disabled={checkingUpdates || installingId !== null} style={{ paddingVertical: 8 }}>
-              <Text style={{ color: colors.accent }}>{checkingUpdates ? 'Checking for updates…' : 'Check for updates'}</Text>
+              disabled={loadingCommunity || installingId !== null} style={{ paddingVertical: 8 }}>
+              <Text style={{ color: colors.accent }}>{loadingCommunity ? 'Checking for updates…' : 'Check for updates'}</Text>
             </TouchableOpacity>
           )}
-          {updatesUnavailable && <Text style={{ color: colors.textSecondary }}>Some plugin sources could not be checked.</Text>}
+          {!loadingCommunity && catalog.failedSources.length > 0 && <Text style={{ color: colors.textSecondary }}>Some plugin sources could not be checked.</Text>}
           {plugins.length === 0 ? (
             <View style={styles.emptyState}>
               <Ionicons name="extension-puzzle-outline" size={48} color={colors.textMuted} />
@@ -334,15 +315,15 @@ export default function PluginsScreen() {
           <View style={styles.sourceSection}>
             <Text style={[styles.pluginName, { color: colors.textPrimary }]}>GitHub plugin sources</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sourceOptions}>
-              {sourceOptions.map(item => {
-                const selected = sourceKey(item) === sourceKey(source);
+              {[{ key: '', label: 'All sources' }, ...sourceOptions.map(item => ({
+                key: sourceKey(item), label: pluginSourceLabel(item),
+              }))].map(item => {
+                const selected = item.key === source;
                 return (
-                  <TouchableOpacity key={sourceKey(item)} accessibilityRole="button"
-                    accessibilityState={{ selected }} onPress={() => selectSource(item)}
+                  <TouchableOpacity key={item.key} accessibilityRole="button"
+                    accessibilityState={{ selected }} onPress={() => setSource(item.key)}
                     style={[styles.sourceChip, { backgroundColor: selected ? colors.accent : colors.bgTertiary }]}>
-                    <Text style={{ color: selected ? colors.bgPrimary : colors.textPrimary }}>
-                      {item === COMMUNITY_SOURCE ? 'Noteriv Community' : item.repository + ' · ' + item.branch}
-                    </Text>
+                    <Text style={{ color: selected ? colors.bgPrimary : colors.textPrimary }}>{item.label}</Text>
                   </TouchableOpacity>
                 );
               })}
@@ -355,12 +336,12 @@ export default function PluginsScreen() {
               autoCapitalize="none" autoCorrect={false} value={branch} onChangeText={setBranch} />
             <View style={styles.sourceOptions}>
               <TouchableOpacity accessibilityRole="button"
-                disabled={!sources || !repository.trim() || !branch.trim()} onPress={() => editSources()}>
-                <Text style={{ color: sources && repository.trim() && branch.trim() ? colors.accent : colors.textMuted }}>
+                disabled={!sources || sourceLoadFailed || !repository.trim() || !branch.trim()} onPress={() => editSources()}>
+                <Text style={{ color: sources && !sourceLoadFailed && repository.trim() && branch.trim() ? colors.accent : colors.textMuted }}>
                   Add source
                 </Text>
               </TouchableOpacity>
-              {!officialSelected && (
+              {canRemoveSource && (
                 <TouchableOpacity accessibilityRole="button" onPress={() => editSources(true)}>
                   <Text style={{ color: colors.accent }}>Remove source</Text>
                 </TouchableOpacity>
@@ -368,22 +349,25 @@ export default function PluginsScreen() {
             </View>
             {!!sourceError && <Text accessibilityRole="alert" style={{ color: colors.textPrimary }}>{sourceError}</Text>}
           </View>
-          {loadingCommunity ? (
+          {!loadingCommunity && failedSources.length > 0 && (
+            <View style={{ gap: 8, marginBottom: 12 }}>
+              <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary }}>
+                Could not load {failedSources.map(pluginSourceLabel).join(', ')}.
+              </Text>
+              <TouchableOpacity accessibilityRole="button" onPress={() => setReload(value => value + 1)}>
+                <Text style={{ color: colors.accent }}>Retry</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+          {loadingCommunity || !sources ? (
             <View style={styles.loadingState}>
               <ActivityIndicator size="large" color={colors.accent} />
               <Text style={[styles.loadingText, { color: colors.textMuted }]}>
                 Fetching community plugins...
               </Text>
             </View>
-          ) : catalogError ? (
-            <View style={styles.emptyState}>
-              <Text accessibilityRole="alert" style={{ color: colors.textPrimary }}>{catalogError}</Text>
-              <TouchableOpacity accessibilityRole="button" onPress={() => setReload(value => value + 1)}>
-                <Text style={{ color: colors.accent }}>Retry</Text>
-              </TouchableOpacity>
-            </View>
           ) : communityPlugins.length === 0 ? (
-            <View style={styles.emptyState}>
+            failedSources.length === 0 && <View style={styles.emptyState}>
               <Ionicons name="cloud-offline-outline" size={48} color={colors.textMuted} />
               <Text style={[styles.emptyText, { color: colors.textMuted }]}>
                 No community plugins available
@@ -393,13 +377,14 @@ export default function PluginsScreen() {
           ) : (
             communityPlugins.map((entry) => {
               const installed = installedManifests.get(entry.id.toLowerCase());
-              const canUpdate = installed !== undefined && isCatalogUpdate(installed, entry);
+              const canUpdate = installed !== undefined && availableUpdates.get(installed.id) === entry;
+              const differentSource = installed?.catalogSource && !samePluginSource(installed.catalogSource, entry.source);
               const isDisabled = !!installed && !canUpdate;
               const isInstalling = installingId === entry.id;
 
               return (
                 <View
-                  key={entry.id}
+                  key={catalogPluginKey(entry)}
                   style={[styles.communityCard, { backgroundColor: colors.bgTertiary, borderColor: colors.border }]}
                 >
                   <View style={styles.communityCardBody}>
@@ -412,7 +397,7 @@ export default function PluginsScreen() {
                       </Text>
                     </View>
                     <Text style={[styles.pluginAuthor, { color: colors.textMuted }]}>
-                      by {entry.author}
+                      {entry.author && entry.author + ' · '}{pluginSourceLabel(entry.source)}
                     </Text>
                     <Text style={[styles.communityDescription, { color: colors.textSecondary }]} numberOfLines={2}>
                       {entry.description}
@@ -424,6 +409,8 @@ export default function PluginsScreen() {
                       { backgroundColor: isDisabled ? colors.bgSecondary : colors.accent },
                       isInstalling && { opacity: 0.6 },
                     ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={canUpdate ? `Update ${entry.name}` : undefined}
                     onPress={() => void handleInstallCommunity(entry, canUpdate)}
                     disabled={isDisabled || installingId !== null}
                   >
@@ -436,7 +423,7 @@ export default function PluginsScreen() {
                           { color: isDisabled ? colors.textMuted : colors.bgPrimary },
                         ]}
                       >
-                        {canUpdate ? 'Update' : installed ? 'Installed' : 'Install'}
+                        {canUpdate ? 'Update' : differentSource ? 'Installed elsewhere' : installed ? 'Installed' : 'Install'}
                       </Text>
                     )}
                   </TouchableOpacity>

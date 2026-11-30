@@ -1,7 +1,7 @@
 import {
-  COMMUNITY_SOURCE, PLUGIN_SOURCES_PATH, fetchPluginCatalog, installCatalogPlugin,
-  parsePluginSource, parseStoredPluginSources, sourceKey,
-  type CatalogPlugin, type PluginSource,
+  COMMUNITY_SOURCE, PLUGIN_SOURCES_PATH, fetchPluginCatalogs, installVaultCatalogPlugin, findCatalogUpdates, catalogPluginKey, pluginSourceLabel,
+  parsePluginSource, parseStoredPluginSources, samePluginSource, sourceKey,
+  type CatalogPlugin, type PluginSource, type PluginCatalogs,
 } from "../../../packages/plugin-catalog/catalog";
 import { relativePathFromVault } from "@/lib/knowledge/path-safety";
 import { readHandwriting } from "../../../packages/document-ocr/vision";
@@ -29,6 +29,7 @@ export interface PluginManifest {
   description: string;  // what the plugin does
   author: string;
   minAppVersion?: string;
+  catalogSource?: PluginSource;
   main: string;         // entry JS file relative to plugin dir
   // Fenced code-block languages this plugin renders (e.g. ["chessboard"]).
   // Optional hint used on mobile before the plugin registers its renderers.
@@ -164,7 +165,7 @@ export class PluginManager {
   private uiChangeHandler: (() => void) | null = null;
 
   constructor(
-    private vaultPath: string,
+    readonly vaultPath: string,
     private getEditorState: () => EditorState | null
   ) {}
 
@@ -430,6 +431,13 @@ export class PluginManager {
     }
 
     return manifest;
+  }
+
+  async installFromCatalog(entry: CatalogPlugin, update: boolean): Promise<void> {
+    await installCommunityPlugin(this.vaultPath, entry, update);
+    if (update) await this.unloadPlugin(entry.id);
+    else await this.setPluginEnabled(entry.id, true);
+    await this.loadAllEnabled();
   }
 
   // ── Uninstall plugin ──
@@ -741,8 +749,8 @@ export class PluginManager {
 
 // ── Community plugins ──
 
-export { COMMUNITY_SOURCE, fetchPluginCatalog, parsePluginSource, sourceKey };
-export type { CatalogPlugin, PluginSource };
+export { COMMUNITY_SOURCE, fetchPluginCatalogs, findCatalogUpdates, catalogPluginKey, pluginSourceLabel, parsePluginSource, samePluginSource, sourceKey };
+export type { CatalogPlugin, PluginSource, PluginCatalogs };
 
 export async function loadPluginSources(vaultPath: string): Promise<PluginSource[]> {
   const fs = window.electronAPI;
@@ -757,18 +765,27 @@ export async function savePluginSources(vaultPath: string, sources: PluginSource
   }
 }
 
-export async function installCommunityPlugin(vaultPath: string, entry: CatalogPlugin): Promise<void> {
+export async function installCommunityPlugin(vaultPath: string, entry: CatalogPlugin, update: boolean): Promise<void> {
   const fs = window.electronAPI;
   if (!fs) throw new Error("The vault file API is unavailable.");
+
+  if (!samePluginSource(entry.source, COMMUNITY_SOURCE) &&
+      !(await loadPluginSources(vaultPath)).some(source => samePluginSource(source, entry.source))) {
+    throw new Error("This plugin source is no longer configured.");
+  }
 
   const plugins = `${vaultPath}/${PLUGINS_DIR}`;
   const target = `${plugins}/${entry.id}`;
   const stage = `${vaultPath}/.noteriv/.plugin-install-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  await installCatalogPlugin(entry, {
+  const backup = stage + "-previous";
+  await installVaultCatalogPlugin(entry, {
+    target, stage, backup,
     hasPlugin: async () => (await fs.readDir(plugins)).some(file => file.name.toLowerCase() === entry.id.toLowerCase()),
     createStage: async () => await fs.createDir(plugins) && await fs.createDir(stage),
     write: (name, content) => fs.writeFile(`${stage}/${name}`, content),
-    publish: () => fs.rename(stage, target),
+    readInstalledManifest: () => fs.readFile(target + "/manifest.json"),
+    move: (from, to) => fs.rename(from, to),
     discardStage: () => fs.deleteDir(stage),
-  });
+    discardBackup: () => fs.deleteDir(backup),
+  }, update);
 }

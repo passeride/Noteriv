@@ -5,6 +5,7 @@ import { useApp } from '@/context/AppContext';
 import { getOrCreateDailyNote } from '@/lib/daily-note';
 import { getRandomNote } from '@/lib/random-note';
 import { describeOutcome } from '@/lib/webdav-sync';
+import { useGitSyncActivity } from '@/lib/git-sync-progress';
 import { hasGitHistory } from '@/lib/git-history';
 
 export function useFilePanelActions({
@@ -17,7 +18,9 @@ export function useFilePanelActions({
   const router = useRouter();
   const { vault, flushFile, syncCurrentVault, updateWorkspace } = useApp();
   const [syncStatusVisible, setSyncStatusVisible] = useState(false);
-  const [syncBusy, setSyncBusy] = useState(false);
+  const [localBusy, setSyncBusy] = useState(false);
+  const gitActivity = useGitSyncActivity();
+  const syncBusy = localBusy || !!(gitActivity && gitActivity.vaultPath === vault?.path && !gitActivity.message);
   const syncInFlight = useRef<Promise<void> | null>(null);
   const [syncNotice, setSyncNotice] = useState<{ vaultId: string; message: string }>();
   const syncMessage = syncNotice?.vaultId === vault?.id ? syncNotice?.message : undefined;
@@ -38,13 +41,9 @@ export function useFilePanelActions({
       try {
         const result = await syncCurrentVault();
         if (!result) return;
-        const { outcome } = result;
-        const message = result.provider === 'webdav'
-          ? describeOutcome(result.outcome)
-          : outcome.errors[0] || (outcome.pulled || outcome.pushed
-            ? `Pulled ${outcome.pulled}, pushed ${outcome.pushed}.`
-            : 'Up to date.');
-        setSyncNotice({ vaultId: vault.id, message });
+        if (result.provider === 'webdav') {
+          setSyncNotice({ vaultId: vault.id, message: describeOutcome(result.outcome) });
+        }
       } catch (error) {
         setSyncNotice({ vaultId: vault.id, message: error instanceof Error ? error.message : String(error) });
       } finally {

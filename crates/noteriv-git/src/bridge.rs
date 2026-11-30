@@ -21,11 +21,15 @@ struct Request {
     operation: Option<String>,
     plugin_id: Option<String>,
     content: Option<String>,
+    progress_id: Option<String>,
+    #[serde(default)]
+    quick_start: bool,
 }
 fn execute(request: &str) -> Result<Value> {
     let req: Request = serde_json::from_str(request).map_err(|_| fail("Invalid Git request"))?;
     let path = Path::new(&req.dir);
     match req.action.as_str() {
+        "progress" => Ok(json!(req.progress_id.as_deref().and_then(progress::read))),
         "pluginAsset" => plugin_vault::read_asset(
             path,
             req.plugin_id.as_deref().unwrap_or(""),
@@ -42,14 +46,12 @@ fn execute(request: &str) -> Result<Value> {
         "init" => {
             init(path)?;
             if let Some(branch) = req.branch.as_deref() {
-                if !git2::Reference::is_valid_name(&format!("refs/heads/{branch}")) {
-                    return Err(fail("Invalid branch"));
-                }
-                let repo = Repository::open(path)?;
-                if repo.head().is_err() {
-                    repo.set_head(&format!("refs/heads/{branch}"))?;
-                }
+                select_initial_branch(path, branch)?;
             }
+            Ok(json!(true))
+        }
+        "initialBranch" => {
+            select_initial_branch(path, req.branch.as_deref().unwrap_or(""))?;
             Ok(json!(true))
         }
         "identity" => {
@@ -95,12 +97,20 @@ fn execute(request: &str) -> Result<Value> {
             req.path.as_deref().unwrap_or(""),
             req.side.as_deref().unwrap_or("")
         )?)),
-        _ => Ok(json!(run(
-            path,
-            &req.action,
-            &req.credentials,
-            req.message.as_deref().unwrap_or("Sync notes")
-        )?)),
+        _ => {
+            let progress = req
+                .progress_id
+                .as_deref()
+                .and_then(progress::Progress::start);
+            Ok(json!(run_with_progress(
+                path,
+                &req.action,
+                &req.credentials,
+                req.message.as_deref().unwrap_or("Sync notes"),
+                req.quick_start,
+                progress.as_ref(),
+            )?))
+        }
     }
 }
 pub fn dispatch(request: &str) -> String {

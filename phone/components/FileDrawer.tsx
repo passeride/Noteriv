@@ -16,6 +16,8 @@ import NotesList from '@/components/NotesList';
 import VaultSwitcher from '@/components/VaultSwitcher';
 import CreateModal from '@/components/CreateModal';
 import SyncToast from '@/components/SyncToast';
+import { GitSyncProgress } from '@/components/GitSyncProgress';
+import { useGitSyncActivity } from '@/lib/git-sync-progress';
 import type { EditorCommand } from '@/components/QuickLauncher';
 
 const fileLocations = new Map<string, { folder: string; expanded: Set<string> }>();
@@ -49,6 +51,7 @@ interface FileDrawerProps {
 export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPath, fileCommands, onVaultChange,
   onRefresh, onPullToRefresh, navigateIntoFolders, opening, syncMessage, onClose, onOpenNote,
   startCreating = false }: FileDrawerProps) {
+  const gitActivity = useGitSyncActivity();
   const { colors, metrics } = useTheme();
   const { workspace, updateWorkspace, files } = useApp();
   const { width } = useWindowDimensions();
@@ -262,6 +265,9 @@ export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPat
               <Ionicons name={mode === 'actions' ? 'folder-outline' : 'ellipsis-horizontal'} size={20} color={colors.textPrimary} />
             </Pressable>}
           </View>
+          {gitActivity && directoryUri(gitActivity.vaultPath) === root && (
+            <View style={{ paddingHorizontal: 12, paddingBottom: 7 }}><GitSyncProgress activity={gitActivity} /></View>
+          )}
           {mode === 'vaults' ? <VaultSwitcher visible embedded onClose={() => showMode('files')}
             onVaultChange={() => { onClose(); onVaultChange(); }} />
             : mode === 'actions' ? <FlatList data={fileCommands} keyExtractor={(item, index) => item.label + ':' + index}

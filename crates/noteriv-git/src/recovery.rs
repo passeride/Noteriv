@@ -69,7 +69,11 @@ fn add_candidate(
         path: rel.to_owned(),
         revision: version.id().to_string(),
         deleted_at: deleted.map(|c| c.time().seconds().to_string()),
-        message: deleted.unwrap_or(version).summary().unwrap_or("").to_owned(),
+        message: deleted
+            .unwrap_or(version)
+            .summary()
+            .unwrap_or("")
+            .to_owned(),
         size: blob.size(),
     });
 }
@@ -139,7 +143,9 @@ pub fn recover_file(path: &Path, revision: &str, rel: &str) -> Result<bool> {
     let repo = Repository::open(path)?;
     let _lock = lock(&repo)?;
     if repo.state() != RepositoryState::Clean || repo.index()?.has_conflicts() {
-        return Err(fail("Finish the current Git operation before recovering files"));
+        return Err(fail(
+            "Finish the current Git operation before recovering files",
+        ));
     }
     let dest = recovery_path(&repo, rel)?;
     if !missing(&repo, rel) {
@@ -189,7 +195,10 @@ mod tests {
         commit_all(&repo, "add").unwrap();
         let version = repo.head().unwrap().target().unwrap().to_string();
         fs::remove_file(dir.path().join(rel)).unwrap();
-        assert_eq!(deleted_files(dir.path()).unwrap().files[0].revision, version);
+        assert_eq!(
+            deleted_files(dir.path()).unwrap().files[0].revision,
+            version
+        );
         commit_all(&repo, "delete").unwrap();
         let list = deleted_files(dir.path()).unwrap();
         assert_eq!(list.files.len(), 1);

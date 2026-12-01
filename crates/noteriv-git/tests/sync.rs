@@ -226,3 +226,32 @@ fn legacy_authenticated_urls_are_scrubbed_and_push_urls_are_origin_checked() {
     let error = engine::run(dir.path(), "push", &credentials, "test").unwrap_err();
     assert!(error.message().contains("another server"));
 }
+
+#[test]
+fn path_activity_range_is_inclusive_at_start_and_exclusive_at_end() {
+    let vault = vault();
+    let repo = Repository::open(vault.path()).unwrap();
+    let base = repo.head().unwrap().peel_to_commit().unwrap();
+    fs::write(vault.path().join("note.md"), "later version").unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("note.md")).unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let first =
+        git2::Signature::new("Tester", "test@example.com", &git2::Time::new(100, 0)).unwrap();
+    repo.commit(Some("HEAD"), &first, &first, "sample edit", &tree, &[&base])
+        .unwrap();
+    let activity = |from, until| {
+        let request = serde_json::json!({
+            "action": "pathActivity", "dir": vault.path(),
+            "fromSeconds": from, "untilSeconds": until,
+        });
+        let result: serde_json::Value =
+            serde_json::from_str(&engine::bridge::dispatch(&request.to_string())).unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        result["value"].as_array().unwrap().clone()
+    };
+    assert!(activity(99, 100).is_empty());
+    let entries = activity(100, 101);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["paths"], serde_json::json!(["note.md"]));
+}

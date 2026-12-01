@@ -22,6 +22,8 @@ struct Request {
     plugin_id: Option<String>,
     content: Option<String>,
     progress_id: Option<String>,
+    from_seconds: Option<i64>,
+    until_seconds: Option<i64>,
     #[serde(default)]
     quick_start: bool,
 }
@@ -77,9 +79,12 @@ fn execute(request: &str) -> Result<Value> {
             Ok(json!(status(path)?))
         }
         "history" => Ok(json!(history(path, 100)?)),
-        "pathActivity" => Ok(json!(path_activity(
+        "pathActivity" => Ok(json!(path_activity_in_range(
             path,
-            req.path.as_deref().unwrap_or("")
+            req.path.as_deref().unwrap_or(""),
+            req.from_seconds
+                .zip(req.until_seconds)
+                .map(|(from, until)| from..until),
         )?)),
         "lastChanges" => Ok(json!(last_changes(
             path,

@@ -1277,6 +1277,7 @@ pub struct PathActivity {
 // Diff each commit once, regardless of how many files the caller is interested in.
 fn visit_changes(
     repo: &Repository,
+    range: Option<std::ops::Range<i64>>,
     mut visit: impl FnMut(&git2::Commit<'_>, &git2::Diff<'_>) -> bool,
 ) -> Result<()> {
     if repo.head().is_err() {
@@ -1287,10 +1288,29 @@ fn visit_changes(
     walk.set_sorting(git2::Sort::TIME)?;
     for id in walk {
         let commit = repo.find_commit(id?)?;
+        // For a calendar range, count the underlying edits once, on the
+        // original commits. A merge can otherwise repeat every incoming edit.
+        if let Some(range) = &range {
+            if !range.contains(&commit.time().seconds()) || commit.parent_count() > 1 {
+                continue;
+            }
+        }
+        let parent = if commit.parent_count() == 0 {
+            None
+        } else {
+            match commit.parent(0) {
+                Ok(parent) => Some(parent.tree()?),
+                Err(error)
+                    if range.is_some()
+                        && repo.is_shallow()
+                        && error.code() == ErrorCode::NotFound =>
+                {
+                    continue
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let tree = commit.tree()?;
-        let parent = (commit.parent_count() > 0)
-            .then(|| commit.parent(0)?.tree())
-            .transpose()?;
         let diff = repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), None)?;
         if !visit(&commit, &diff) {
             break;
@@ -1301,13 +1321,21 @@ fn visit_changes(
 
 /// Activity in a vault-relative folder, including descendants and deleted files.
 pub fn path_activity(path: &Path, folder: &str) -> Result<Vec<PathActivity>> {
+    path_activity_in_range(path, folder, None)
+}
+
+fn path_activity_in_range(
+    path: &Path,
+    folder: &str,
+    range: Option<std::ops::Range<i64>>,
+) -> Result<Vec<PathActivity>> {
     let repo = Repository::open(path)?;
     if !folder.is_empty() {
         safe_path(&repo, folder)?;
     }
     let scope = Path::new(folder);
     let mut out = Vec::new();
-    visit_changes(&repo, |commit, diff| {
+    visit_changes(&repo, range, |commit, diff| {
         let paths: std::collections::BTreeSet<_> = diff
             .deltas()
             .flat_map(|delta| [delta.old_file().path(), delta.new_file().path()])
@@ -1354,7 +1382,7 @@ pub fn last_changes(
     if remaining.is_empty() {
         return Ok(out);
     }
-    visit_changes(&repo, |commit, diff| {
+    visit_changes(&repo, None, |commit, diff| {
         for path in diff
             .deltas()
             .flat_map(|delta| [delta.old_file().path(), delta.new_file().path()])

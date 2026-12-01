@@ -1,10 +1,15 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { fileNameOf } from "@/lib/file-path";
+import {
+  calendarActivityRange, calendarNoteName, notesUpdatedByDay, readCalendarAgenda,
+  type CalendarGitStatus, type CalendarNote,
+} from "../../../packages/git-client/calendar-activity";
+import type { PathActivity } from "../../../packages/git-client/path-history";
 import {
   formatDate,
   buildCalendarMonth,
+  generateMonthGrid,
   getWeekdayHeaders,
   extractTasks,
   extractFrontmatterDue,
@@ -24,103 +29,74 @@ export default function CalendarView({ vaultPath, onFileSelect, onCreateDailyNot
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth());
   const [selectedDate, setSelectedDate] = useState<string>(formatDate(today));
-  const [dailyNotes, setDailyNotes] = useState<Map<string, string>>(new Map());
-  const [tasksByDate, setTasksByDate] = useState<Map<string, number>>(new Map());
-  const [notesByDate, setNotesByDate] = useState<Map<string, number>>(new Map());
-  const [dayTasks, setDayTasks] = useState<TaskItem[]>([]);
-  const [dayNotes, setDayNotes] = useState<{ name: string; path: string }[]>([]);
+  const [files, setFiles] = useState<CalendarNote[]>([]);
+  const [gitStatus, setGitStatus] = useState<CalendarGitStatus | null>();
+  const [history, setHistory] = useState<PathActivity[]>([]);
+  const [agenda, setAgenda] = useState(() => ({
+    daily: new Map<string, string>(),
+    tasks: new Map<string, TaskItem[]>(),
+    notes: new Map<string, Map<string, CalendarNote>>(),
+    dueCounts: new Map<string, number>(),
+  }));
 
-  // Scan vault for data
   useEffect(() => {
+    const api = window.electronAPI;
+    if (!api) return;
+    let live = true;
+    void api.gitNative<CalendarGitStatus>({ action: "status", dir: vaultPath })
+      .then(status => { if (live) setGitStatus(status); })
+      .catch(() => { if (live) setGitStatus(null); });
     async function scan() {
-      if (!window.electronAPI) return;
-      const files = await window.electronAPI.listAllFiles(vaultPath);
-      const daily = new Map<string, string>();
-      const tasks = new Map<string, number>();
-      const notes = new Map<string, number>();
-
-      for (const file of files) {
-        // Check for daily notes (YYYY-MM-DD.md)
-        const nameMatch = fileNameOf(file.filePath).match(/^(\d{4}-\d{2}-\d{2})\.(md|markdown)$/i);
-        if (nameMatch) {
-          daily.set(nameMatch[1], file.filePath);
-        }
-
-        // Read content for tasks with due dates and modification dates
-        const content = await window.electronAPI.readFile(file.filePath);
-        if (content) {
-          const fileTasks = extractTasks(content, file.filePath);
-          for (const task of fileTasks) {
-            if (task.dueDate) {
-              tasks.set(task.dueDate, (tasks.get(task.dueDate) || 0) + 1);
-            }
-          }
-          const fmDue = extractFrontmatterDue(content);
-          if (fmDue) {
-            tasks.set(fmDue, (tasks.get(fmDue) || 0) + 1);
-          }
-        }
-
-        // Note counts by created date (approximation using file name or daily note date)
-        if (nameMatch) {
-          notes.set(nameMatch[1], (notes.get(nameMatch[1]) || 0) + 1);
-        }
+      const notesInVault = await api.getFileStats(vaultPath);
+      if (!live) return;
+      const data = await readCalendarAgenda(notesInVault, api.readFile, extractTasks, extractFrontmatterDue, true, () => live);
+      if (live) {
+        setFiles(notesInVault);
+        setAgenda(data);
       }
-
-      setDailyNotes(daily);
-      setTasksByDate(tasks);
-      setNotesByDate(notes);
     }
-    scan();
-  }, [vaultPath, year, month]);
+    void scan().catch(() => {});
+    return () => { live = false; };
+  }, [vaultPath]);
 
-  // Load details for selected date
+  const visibleDays = useMemo(() => generateMonthGrid(year, month), [year, month]);
   useEffect(() => {
-    async function loadDay() {
-      if (!window.electronAPI || !selectedDate) return;
-      const files = await window.electronAPI.listAllFiles(vaultPath);
-      const tasks: TaskItem[] = [];
-      const notesForDay: { name: string; path: string }[] = [];
+    if (!gitStatus?.isRepo || !window.electronAPI) return;
+    let live = true;
+    void window.electronAPI.gitNative<PathActivity[]>({
+      action: "pathActivity", dir: vaultPath, ...calendarActivityRange(visibleDays),
+    }).then(activity => { if (live) setHistory(activity); })
+      .catch(() => { if (live) setHistory([]); });
+    return () => { live = false; };
+  }, [vaultPath, visibleDays, gitStatus]);
 
-      for (const file of files) {
-        const content = await window.electronAPI.readFile(file.filePath);
-        if (!content) continue;
-
-        // Check daily note
-        const name = fileNameOf(file.filePath);
-        if (name.startsWith(selectedDate)) {
-          notesForDay.push({ name: name.replace(/\.(md|markdown)$/i, ""), path: file.filePath });
-        }
-
-        // Tasks due on this date
-        const fileTasks = extractTasks(content, file.filePath);
-        for (const task of fileTasks) {
-          if (task.dueDate === selectedDate) tasks.push(task);
-        }
-      }
-
-      setDayTasks(tasks);
-      setDayNotes(notesForDay);
-    }
-    loadDay();
-  }, [selectedDate, vaultPath]);
-
-  const calendarData = useMemo(
-    () => buildCalendarMonth(year, month, dailyNotes, tasksByDate, notesByDate),
-    [year, month, dailyNotes, tasksByDate, notesByDate]
+  const updated = useMemo(
+    () => gitStatus === undefined ? new Map<string, CalendarNote[]>() : notesUpdatedByDay(files, history, gitStatus, visibleDays),
+    [files, history, gitStatus, visibleDays],
   );
+  const calendarData = useMemo(
+    () => buildCalendarMonth(year, month, agenda.daily, agenda.dueCounts, new Map()),
+    [year, month, agenda],
+  );
+  const dayTasks = agenda.tasks.get(selectedDate) ?? [];
+  const dayNotes = agenda.notes.get(selectedDate);
+  const dayUpdates = (updated.get(selectedDate) ?? []).filter(note => !dayNotes?.has(note.filePath));
 
   const weekdays = useMemo(() => getWeekdayHeaders(), []);
 
   const handlePrevMonth = useCallback(() => {
-    if (month === 0) { setMonth(11); setYear((y) => y - 1); }
-    else setMonth((m) => m - 1);
-  }, [month]);
+    const previous = new Date(year, month - 1, 1);
+    setYear(previous.getFullYear());
+    setMonth(previous.getMonth());
+    setSelectedDate(formatDate(previous));
+  }, [year, month]);
 
   const handleNextMonth = useCallback(() => {
-    if (month === 11) { setMonth(0); setYear((y) => y + 1); }
-    else setMonth((m) => m + 1);
-  }, [month]);
+    const next = new Date(year, month + 1, 1);
+    setYear(next.getFullYear());
+    setMonth(next.getMonth());
+    setSelectedDate(formatDate(next));
+  }, [year, month]);
 
   const handleToday = useCallback(() => {
     const now = new Date();
@@ -182,20 +158,23 @@ export default function CalendarView({ vaultPath, onFileSelect, onCreateDailyNot
           </div>
 
           {/* Weekday headers */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2, marginBottom: 4 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 2, marginBottom: 4 }}>
             {weekdays.map((d) => (
               <div key={d} style={{ textAlign: "center", fontSize: 11, color: "#a6adc8", padding: 4, fontWeight: 600 }}>{d}</div>
             ))}
           </div>
 
           {/* Day grid */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: 2 }}>
             {calendarData.days.map((day, i) => {
               const dateStr = formatDate(day.date);
               const isSelected = dateStr === selectedDate;
+              const placed = agenda.notes.get(dateStr);
+              const updates = (updated.get(dateStr) ?? []).filter(note => !placed?.has(note.filePath));
               return (
                 <button
                   key={i}
+                  aria-label={`${dateStr}${updates.length ? `, ${updates.length} updated notes` : ""}`}
                   onClick={() => handleDayClick(day)}
                   onDoubleClick={() => handleDayDoubleClick(day)}
                   style={{
@@ -222,6 +201,14 @@ export default function CalendarView({ vaultPath, onFileSelect, onCreateDailyNot
                     {day.hasDailyNote && <span style={{ width: 4, height: 4, borderRadius: "50%", background: "#89b4fa" }} />}
                     {day.taskCount > 0 && <span style={{ width: 4, height: 4, borderRadius: "50%", background: "#a6e3a1" }} />}
                   </div>
+                  {updates.length > 0 && (
+                    <span style={{ display: "flex", gap: 2, maxWidth: "100%", color: "#a6adc8", fontSize: 9 }}>
+                      <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {calendarNoteName(updates[0].relativePath)}
+                      </span>
+                      {updates.length > 1 && <span>+{updates.length - 1}</span>}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -250,13 +237,13 @@ export default function CalendarView({ vaultPath, onFileSelect, onCreateDailyNot
             {selectedDate}
           </div>
 
-          {dayNotes.length > 0 && (
+          {dayNotes && dayNotes.size > 0 && (
             <div style={{ marginBottom: 16 }}>
               <div style={{ fontSize: 11, color: "#a6adc8", marginBottom: 6, fontWeight: 600 }}>Notes</div>
-              {dayNotes.map((n) => (
+              {[...dayNotes.values()].map((note) => (
                 <button
-                  key={n.path}
-                  onClick={() => { onFileSelect(n.path); onClose(); }}
+                  key={note.filePath}
+                  onClick={() => { onFileSelect(note.filePath); onClose(); }}
                   style={{
                     display: "block",
                     width: "100%",
@@ -270,7 +257,7 @@ export default function CalendarView({ vaultPath, onFileSelect, onCreateDailyNot
                     cursor: "pointer",
                   }}
                 >
-                  {n.name}
+                  {calendarNoteName(note.relativePath)}
                 </button>
               ))}
             </div>
@@ -298,9 +285,27 @@ export default function CalendarView({ vaultPath, onFileSelect, onCreateDailyNot
             </div>
           )}
 
-          {dayNotes.length === 0 && dayTasks.length === 0 && (
+          {dayUpdates.length > 0 && (
+            <section aria-label="Updated notes" style={{ marginTop: 12, color: "#a6adc8" }}>
+              <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 4 }}>Updated notes</div>
+              {dayUpdates.map(note => (
+                <button
+                  key={note.filePath}
+                  title={note.relativePath}
+                  onClick={() => { onFileSelect(note.filePath); onClose(); }}
+                  style={{ display: "block", textAlign: "left", width: "100%", padding: "4px 8px",
+                    border: 0, background: "transparent", color: "inherit", fontSize: 11,
+                    cursor: "pointer", overflowWrap: "anywhere" }}
+                >
+                  {calendarNoteName(note.relativePath)}
+                </button>
+              ))}
+            </section>
+          )}
+
+          {!agenda.daily.has(selectedDate) && (
             <div style={{ fontSize: 12, color: "#585b70", marginTop: 8 }}>
-              No notes or tasks for this day.
+              {!dayNotes?.size && !dayTasks.length && !dayUpdates.length && "No notes or tasks for this day."}
               <button
                 onClick={() => { onCreateDailyNote(selectedDate); onClose(); }}
                 style={{

@@ -1235,7 +1235,9 @@ pub async fn fs_get_file_stats(app: tauri::AppHandle, dir: String) -> Vec<StatsF
             let is_dir = file_type.is_dir();
             if is_dir {
                 walk(&path, base, out, scope);
-            } else if name_s.ends_with(".md") || name_s.ends_with(".markdown") {
+            } else if name_s.to_ascii_lowercase().ends_with(".md")
+                || name_s.to_ascii_lowercase().ends_with(".markdown")
+            {
                 if let Ok(meta) = entry.metadata() {
                     let full = path.to_string_lossy().into_owned();
                     let trimmed_name = name_s

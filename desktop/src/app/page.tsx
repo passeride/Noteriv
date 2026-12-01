@@ -3878,6 +3878,7 @@ function Home() {
       {/* Calendar View */}
       {showCalendarView && activeVault && (
         <CalendarView
+          key={activeVault.path}
           vaultPath={activeVault.path}
           onFileSelect={(f) => { openFile(f); setShowCalendarView(false); }}
           onCreateDailyNote={(date) => { handleCreateDailyNote(date); setShowCalendarView(false); }}

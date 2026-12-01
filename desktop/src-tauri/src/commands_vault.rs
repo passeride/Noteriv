@@ -38,6 +38,7 @@ pub struct CloneVaultInput {
     parent: Option<String>,
     folder: String,
     remote: String,
+    branch: Option<String>,
     username: String,
     token: String,
     auto_sync: bool,
@@ -58,10 +59,7 @@ pub async fn vault_clone_github(
     {
         return Err("Enter a vault name that contains letters or numbers.".into());
     }
-    let origin = noteriv_git::remote_origin(&data.remote).map_err(|e| e.to_string())?;
-    if origin != "https://github.com:443" || data.token.is_empty() {
-        return Err("Connect GitHub and choose a GitHub repository first.".into());
-    }
+    let credentials = github_clone_credentials(&data.remote, data.username, data.token)?;
     let dir = match &data.parent {
         Some(parent) => {
             let dir = Path::new(parent).join(&data.folder);
@@ -85,12 +83,6 @@ pub async fn vault_clone_github(
     let dir = crate::scope::resolve(parent).join(&data.folder);
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = crate::commands_fs::lock_file_mutations();
-        let credentials = noteriv_git::Credentials {
-            origin: Some(origin),
-            username: data.username,
-            token: data.token,
-            ..Default::default()
-        };
         let id = store::get_vaults()
             .into_iter()
             .find(|vault| {
@@ -99,13 +91,14 @@ pub async fn vault_clone_github(
             })
             .map(|vault| vault.id)
             .unwrap_or_else(store::generate_id);
-        noteriv_git::clone_repository(&data.remote, &dir, &credentials).map_err(|error| {
-            format!(
-                "Could not clone into {}: {}",
-                dir.display(),
-                error.message().replace(&credentials.token, "[redacted]")
-            )
-        })?;
+        noteriv_git::clone_branch(&data.remote, &dir, &credentials, data.branch.as_deref())
+            .map_err(|error| {
+                format!(
+                    "Could not clone into {}: {}",
+                    dir.display(),
+                    error.message().replace(&credentials.token, "[redacted]")
+                )
+            })?;
         let status = noteriv_git::status(&dir).map_err(|e| e.to_string())?;
         let vault = Vault {
             id,
@@ -124,6 +117,38 @@ pub async fn vault_clone_github(
             vault,
             credential_warning,
         })
+    })
+    .await
+    .map_err(|_| "Git worker failed".to_owned())?
+}
+
+fn github_clone_credentials(
+    remote: &str,
+    username: String,
+    token: String,
+) -> Result<noteriv_git::Credentials, String> {
+    let origin = noteriv_git::remote_origin(remote).map_err(|e| e.to_string())?;
+    if origin != "https://github.com:443" || token.is_empty() {
+        return Err("Connect GitHub and choose a GitHub repository first.".into());
+    }
+    Ok(noteriv_git::Credentials {
+        origin: Some(origin),
+        username,
+        token,
+        ..Default::default()
+    })
+}
+
+#[tauri::command]
+pub async fn vault_github_branches(
+    remote: String,
+    username: String,
+    token: String,
+) -> Result<noteriv_git::RemoteBranches, String> {
+    let credentials = github_clone_credentials(&remote, username, token)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        noteriv_git::list_remote_branches(&remote, &credentials)
+            .map_err(|error| error.message().replace(&credentials.token, "[redacted]"))
     })
     .await
     .map_err(|_| "Git worker failed".to_owned())?

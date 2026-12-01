@@ -67,6 +67,15 @@ fn execute(request: &str) -> Result<Value> {
             Ok(json!(true))
         }
         "status" => Ok(json!(status(path)?)),
+        "prepareSyncBranch" => {
+            prepare_sync_branch(path, req.branch.as_deref().unwrap_or(""))?;
+            Ok(json!(status(path)?))
+        }
+        "remoteBranches" => Ok(json!(origin_branches(path, &req.credentials)?)),
+        "switchBranch" => {
+            switch_sync_branch(path, req.branch.as_deref().unwrap_or(""), &req.credentials)?;
+            Ok(json!(status(path)?))
+        }
         "history" => Ok(json!(history(path, 100)?)),
         "pathActivity" => Ok(json!(path_activity(
             path,

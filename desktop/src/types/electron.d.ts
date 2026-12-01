@@ -27,9 +27,15 @@ interface GitStatus {
   isRepo: boolean;
   changes: number;
   branch: string | null;
+  syncBranch: string | null;
   remote: string | null;
   ahead: number;
   behind: number;
+}
+
+interface GitRemoteBranches {
+  branches: string[];
+  defaultBranch: string | null;
 }
 
 interface GitLogEntry {
@@ -166,9 +172,10 @@ interface ElectronAPI {
   isSetupComplete: () => Promise<boolean>;
   getVaults: () => Promise<Vault[]>;
   getActiveVault: () => Promise<Vault | null>;
+  gitHubBranches: (remote: string, username: string, token: string) => Promise<GitRemoteBranches>;
   cloneGitHubVault: (data: {
     name: string; parent?: string; folder: string; remote: string;
-    username: string; token: string; autoSync: boolean;
+    username: string; token: string; autoSync: boolean; branch?: string;
   }) => Promise<{ vault: Vault; credentialWarning: string | null }>;
   createVault: (data: {
     name: string;

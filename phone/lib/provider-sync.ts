@@ -10,6 +10,7 @@ export type SyncProvider = GitProvider;
 export interface NativeStatus {
   isRepo: boolean; branch: string | null; remote: string | null;
   inProgress: boolean; pulled: number; pushed: number;
+  syncBranch?: string | null;
   changes: number; changedFiles: string[]; conflicts: string[];
   ahead: number; behind: number; mergePending: boolean; historyPending?: boolean;
   sync: { lastSuccess: number | null; lastError: string | null };
@@ -77,6 +78,18 @@ export async function withEditor<T>(work: () => Promise<T>): Promise<T> {
   let prepared = false;
   try { await hooks?.before(); prepared = true; return await work(); }
   finally { try { if (prepared) await hooks?.after(); } finally { editorBusy = false; } }
+}
+export interface RemoteBranches {
+  branches: string[];
+  defaultBranch: string | null;
+}
+export async function listSyncBranches(vault: { id: string; path: string }): Promise<RemoteBranches> {
+  const credentials = await vaultCredentials(vault.id, oauthIO);
+  return native<RemoteBranches>({ action: 'remoteBranches', dir: nativeDir(vault.path), credentials });
+}
+export async function switchSyncBranch(vault: { id: string; path: string }, branch: string): Promise<void> {
+  const credentials = await vaultCredentials(vault.id, oauthIO);
+  await withEditor(() => native({ action: 'switchBranch', dir: nativeDir(vault.path), credentials, branch }));
 }
 export function setOAuthIO(io: OAuthIO): void { oauthIO = io; }
 export function setSyncHooks(value: typeof hooks): void { hooks = value; }

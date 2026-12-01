@@ -1,5 +1,6 @@
 package expo.modules.noterivink
 
+import android.graphics.Rect
 import android.os.Build
 import android.util.Log
 import android.view.View
@@ -14,6 +15,11 @@ internal object BooxDisplay {
   fun refresh(view: View, mode: UpdateMode): Boolean {
     if (!isBoox || !view.isAttachedToWindow || !view.hasWindowFocus()) return false
     return callSdk { EpdController.invalidate(view, mode) }
+  }
+
+  fun refreshRegion(view: View, region: Rect, mode: UpdateMode) {
+    if (!isBoox || !view.isAttachedToWindow || !view.hasWindowFocus()) return
+    callSdk { EpdController.invalidate(view, region.left, region.top, region.right, region.bottom, mode) }
   }
 
   fun optimizeReading(view: View, enabled: Boolean): Boolean {

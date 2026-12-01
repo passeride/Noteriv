@@ -157,6 +157,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
   }, []);
 
   const handleBack = useCallback(() => {
+    if (inkTarget) { setInkTarget(undefined); return; }
     if (inlineLauncher) {
       Keyboard.dismiss();
       closeOverlay();
@@ -172,7 +173,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     }
     void setCurrentFile(null);
     goBackInFiles();
-  }, [closeOverlay, flushFile, inlineLauncher, root, setCurrentFile, router, goBackInFiles]);
+  }, [closeOverlay, flushFile, inkTarget, inlineLauncher, root, setCurrentFile, router, goBackInFiles]);
 
   useFocusEffect(useCallback(() => {
     if ((path || root) && activePath.current !== (path ?? null)) void setCurrentFile(path ?? null);
@@ -417,7 +418,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
   }, [displayedPath, writingMode]);
 
   const launchHandwriting = () => {
-    if (!canWriteInk || !vault || !displayedPath) return;
+    if (!canWriteInk || !vault || !displayedPath || inkTarget) return;
     const current = writingSelection.current;
     const selection = current?.path === displayedPath && current.mode === writingMode && writingMode !== 'read'
       ? current.range ?? undefined : undefined;
@@ -426,6 +427,9 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     setInkTarget({ vaultId: vault.id, path: displayedPath, content, selection });
   };
   const closeHandwriting = useCallback(() => setInkTarget(undefined), []);
+  useEffect(() => {
+    if (inkTarget && (inkTarget.vaultId !== vault?.id || inkTarget.path !== displayedPath)) closeHandwriting();
+  }, [inkTarget, vault?.id, displayedPath, closeHandwriting]);
   const applyHandwriting = (text: string) => {
     if (!inkTarget || inkTarget.vaultId !== vault?.id) return false;
     const updated = insertHandwriting(inkTarget.content, text, inkTarget.selection);
@@ -823,71 +827,82 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
         </View>
       )}
 
-      {/* Editor / Preview / Board */}
-      <GestureDetector gesture={noteGestures}>
-        <View style={styles.editorContainer}>
-          {loadingNote ? null : !displayedPath ? (
-            <Text style={{ color: colors.textSecondary, padding: 20 }}>Open a note from the file panel.</Text>
-          ) : isBoard ? (
-            <BoardView content={content} onChange={setContent} />
-          ) : usesLiveEditor ? (
-            <LiveMarkdownEditor
-              key={displayedPath}
-              content={content}
-              vaultPath={vault?.path}
-              notePath={displayedPath}
-              anchor={anchor ?? undefined}
-              onChange={setContent}
-              fontSize={fontSize}
-              pinchGesture={pinch}
-              sideSwipe={bodySwipe}
-              onPullDown={pullDownCommands}
-              focusMode={focusMode}
-              onToggleFocusMode={() => setFocusMode((f) => !f)}
-              onLinkPress={handleLiveLink}
-              onWikiLinkPress={openNoteLink}
-              onToggleTask={handleLiveTask}
-              onWritingSelection={canWriteInk ? rememberWritingSelection : undefined}
-              onScrollSettled={eInkEnabled ? scheduleBooxRefresh : undefined}
-            />
-          ) : isEditing ? (
-            <MarkdownEditor
-              notePath={displayedPath}
-              content={content}
-              onChange={setContent}
-              fontSize={fontSize}
-              wordWrap={settings.wordWrap}
-              onWritingSelection={canWriteInk ? rememberWritingSelection : undefined}
-              pinchGesture={pinch}
-              sideSwipe={bodySwipe}
-              onPullDown={pullDownCommands}
-              lineSpacing={settings.lineHeight}
-              spellCheck={settings.spellCheck}
-              focusMode={focusMode}
-              onToggleFocusMode={() => setFocusMode((f) => !f)}
-            />
-          ) : (
-            <MarkdownPreview
-              content={content}
-              fontSize={fontSize}
-              pinchGesture={pinch}
-              sideSwipe={bodySwipe}
-              vaultPath={vault?.path}
-              notePath={displayedPath}
-              showLocation
-              headerInset={collapsibleHeader ? headerHeight : undefined}
-              onScroll={collapsibleHeader ? readingScroll : undefined}
-              onScrollSettled={eInkEnabled ? scheduleBooxRefresh : undefined}
-              onPullDown={pullDownCommands}
-              hideReadingMetadata={settings.hideReadingMetadata}
-              anchor={anchor ?? undefined}
-              onWikiLinkPress={openNoteLink}
-              onLinkPress={handleMarkdownLink}
-            />
-          )}
-        </View>
-      </GestureDetector>
-      {!focusMode && <PluginStatusBar />}
+      <View style={styles.editorContainer}>
+        {/* Editor / Preview / Board */}
+        <GestureDetector gesture={noteGestures}>
+          <View style={styles.editorContainer} pointerEvents={inkTarget ? 'none' : 'auto'}
+            importantForAccessibility={inkTarget ? 'no-hide-descendants' : 'auto'}>
+            {loadingNote ? null : !displayedPath ? (
+              <Text style={{ color: colors.textSecondary, padding: 20 }}>Open a note from the file panel.</Text>
+            ) : isBoard ? (
+              <BoardView content={content} onChange={setContent} />
+            ) : usesLiveEditor ? (
+              <LiveMarkdownEditor
+                key={displayedPath}
+                content={content}
+                vaultPath={vault?.path}
+                notePath={displayedPath}
+                anchor={anchor ?? undefined}
+                onChange={setContent}
+                fontSize={fontSize}
+                pinchGesture={pinch}
+                sideSwipe={bodySwipe}
+                onPullDown={pullDownCommands}
+                focusMode={focusMode}
+                onToggleFocusMode={() => setFocusMode((f) => !f)}
+                onLinkPress={handleLiveLink}
+                onWikiLinkPress={openNoteLink}
+                onToggleTask={handleLiveTask}
+                onWritingSelection={canWriteInk ? rememberWritingSelection : undefined}
+                onScrollSettled={eInkEnabled ? scheduleBooxRefresh : undefined}
+              />
+            ) : isEditing ? (
+              <MarkdownEditor
+                notePath={displayedPath}
+                content={content}
+                onChange={setContent}
+                fontSize={fontSize}
+                wordWrap={settings.wordWrap}
+                onWritingSelection={canWriteInk ? rememberWritingSelection : undefined}
+                pinchGesture={pinch}
+                sideSwipe={bodySwipe}
+                onPullDown={pullDownCommands}
+                lineSpacing={settings.lineHeight}
+                spellCheck={settings.spellCheck}
+                focusMode={focusMode}
+                onToggleFocusMode={() => setFocusMode((f) => !f)}
+              />
+            ) : (
+              <MarkdownPreview
+                content={content}
+                fontSize={fontSize}
+                pinchGesture={pinch}
+                sideSwipe={bodySwipe}
+                vaultPath={vault?.path}
+                notePath={displayedPath}
+                showLocation
+                headerInset={collapsibleHeader ? headerHeight : undefined}
+                onScroll={collapsibleHeader ? readingScroll : undefined}
+                onScrollSettled={eInkEnabled ? scheduleBooxRefresh : undefined}
+                onPullDown={pullDownCommands}
+                hideReadingMetadata={settings.hideReadingMetadata}
+                anchor={anchor ?? undefined}
+                onWikiLinkPress={openNoteLink}
+                onLinkPress={handleMarkdownLink}
+              />
+            )}
+          </View>
+        </GestureDetector>
+        {inkTarget && <HandwritingSheet
+          language={settings.handwritingLanguage}
+          useBooxPen={isBoox && settings.booxPen}
+          precedingText={inkTarget.selection ? inkTarget.content.slice(Math.max(0, inkTarget.selection.start - 20), inkTarget.selection.start) : ''}
+          replacesSelection={!!inkTarget.selection && inkTarget.selection.start !== inkTarget.selection.end}
+          onClose={closeHandwriting}
+          onInsert={applyHandwriting}
+        />}
+      </View>
+      {!focusMode && !inkTarget && <PluginStatusBar />}
 
       {/* Lint Modal */}
       <Modal
@@ -986,14 +1001,6 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
           commands={commands} vaultPath={vault.path} onClose={closeOverlay} onFileSelect={openNote}
           draft={isDirty && currentFile ? { path: currentFile, text: content } : undefined} />
       )}
-      {inkTarget && <HandwritingSheet
-        language={settings.handwritingLanguage}
-        useBooxPen={isBoox && settings.booxPen}
-        precedingText={inkTarget.selection ? inkTarget.content.slice(Math.max(0, inkTarget.selection.start - 20), inkTarget.selection.start) : ''}
-        replacesSelection={!!inkTarget.selection && inkTarget.selection.start !== inkTarget.selection.end}
-        onClose={closeHandwriting}
-        onInsert={applyHandwriting}
-      />}
       {overlay !== 'files' && !syncStatusVisible && <SyncToast message={syncMessage} />}
       {vault?.gitRemote && syncStatusVisible && (
         <SyncStatusSheet vaultPath={vault.path} busy={syncBusy} syncMessage={syncMessage} onSync={() => void syncVault()}

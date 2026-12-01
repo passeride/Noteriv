@@ -11,6 +11,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   Alert,
+  ToastAndroid,
   Linking,
   BackHandler,
   ActivityIndicator,
@@ -341,7 +342,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     return () => clearTimeout(timer);
   }, [loadingNote]);
 
-  const collapsibleHeader = !!displayedPath && !loadingNote && !focusMode && !isBoard && !usesLiveEditor &&
+  const collapsibleHeader = !eInkEnabled && !!displayedPath && !loadingNote && !focusMode && !isBoard && !usesLiveEditor &&
     (workspace.viewMode === 'preview' || !!anchor);
   const [headerHeight, setHeaderHeight] = useState(0);
   const [headerHidden, setHeaderHidden] = useState(false);
@@ -374,11 +375,11 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     },
     onEndDrag: () => {
       const target = !scrollingUp.value && headerTravel.value >= headerHeight / 2 ? headerHeight : 0;
-      headerTravel.value = eInkEnabled ? target : withTiming(target, { duration: 140 });
+      headerTravel.value = withTiming(target, { duration: 140 });
     },
     onMomentumEnd: () => {
       const target = !scrollingUp.value && headerTravel.value >= headerHeight / 2 ? headerHeight : 0;
-      headerTravel.value = eInkEnabled ? target : withTiming(target, { duration: 140 });
+      headerTravel.value = withTiming(target, { duration: 140 });
     },
   });
   const readingHeaderStyle = useAnimatedStyle(() => ({
@@ -439,15 +440,25 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const refreshBoox = useCallback((full: boolean) => {
     clearTimeout(refreshTimer.current);
-    void androidInk?.refreshDisplay(full).catch(error => console.warn('BOOX display refresh failed', error));
+    void androidInk?.refreshDisplay(full).then(applied => {
+      if (full) ToastAndroid.show(applied ? 'Full e-ink refresh requested' : 'BOOX refresh unavailable on this screen', ToastAndroid.SHORT);
+    }).catch(error => {
+      console.warn('BOOX display refresh failed', error);
+      if (full) ToastAndroid.show('BOOX refresh unavailable on this screen', ToastAndroid.SHORT);
+    });
   }, []);
   const scheduleBooxRefresh = useCallback(() => {
     clearTimeout(refreshTimer.current);
     refreshTimer.current = setTimeout(() => refreshBoox(false), 280);
   }, [refreshBoox]);
   useFocusEffect(useCallback(() => {
-    if (eInkEnabled && displayedPath && hasMarkdownNote && !inkTarget) scheduleBooxRefresh();
-    return () => clearTimeout(refreshTimer.current);
+    if (!eInkEnabled || !displayedPath || !hasMarkdownNote || inkTarget) return;
+    void androidInk?.optimizeReading(true).catch(error => console.warn('Could not set BOOX reading mode', error));
+    scheduleBooxRefresh();
+    return () => {
+      clearTimeout(refreshTimer.current);
+      void androidInk?.optimizeReading(false).catch(error => console.warn('Could not reset BOOX reading mode', error));
+    };
   }, [displayedPath, eInkEnabled, hasMarkdownNote, inkTarget, scheduleBooxRefresh, workspace.viewMode]));
   const setNoteFontSize = useCallback((size: number) => {
     const nextSize = clampNoteFontSize(size);
@@ -617,6 +628,10 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
         </TouchableOpacity>
 
         <View style={styles.headerActions}>
+          {isBoox && canWriteInk && <TouchableOpacity accessibilityRole="button" accessibilityLabel="Handwriting"
+            onPress={launchHandwriting} style={styles.headerButton}>
+            <Ionicons name="pencil-outline" size={22} color={colors.accent} />
+          </TouchableOpacity>}
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Find files and contents"
             onPress={openSearch} onLongPress={openCommands} accessibilityHint="Hold for commands" style={styles.headerButton}>
             <Ionicons name="search" size={22} color={colors.textPrimary} />

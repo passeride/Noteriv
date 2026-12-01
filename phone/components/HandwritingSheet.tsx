@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '@/context/ThemeContext';
-import { AndroidInkPad, androidInk, type InkPadHandle } from '@/lib/android-ink';
+import { AndroidInkPad, androidInk, type InkPadHandle, type PenMode } from '@/lib/android-ink';
 import { HANDWRITING_LANGUAGES, type HandwritingLanguage } from '@/lib/handwriting';
 
 type Props = {
@@ -20,6 +20,14 @@ export default function HandwritingSheet({
   const { colors } = useTheme();
   const pad = useRef<InkPadHandle>(null);
   const [count, setCount] = useState(0);
+  const [useRawPen, setUseRawPen] = useState(useBooxPen);
+  const [penMode, setPenMode] = useState<PenMode>(useBooxPen ? 'waiting' : 'android');
+  const modeLabel = {
+    waiting: 'BOOX pen · waiting for a stroke',
+    boox: 'BOOX low-latency pen',
+    fallback: 'Android pen · BOOX input unavailable',
+    android: 'Android pen',
+  }[penMode];
   const [busy, setBusy] = useState<'recognizing' | 'downloading'>();
   const [message, setMessage] = useState('');
   const [choices, setChoices] = useState<string[]>([]);
@@ -33,7 +41,10 @@ export default function HandwritingSheet({
     setMessage('');
     setBusy('recognizing');
     try {
-      if (!await androidInk.isModelDownloaded(language)) {
+      // A failed status lookup must not prevent ML Kit from trying the
+      // idempotent download. This also checks the actual model on first use.
+      const isReady = await androidInk.isModelDownloaded(language).catch(() => false);
+      if (!isReady) {
         setBusy('downloading');
         await androidInk.downloadModel(language);
         setBusy('recognizing');
@@ -72,8 +83,14 @@ export default function HandwritingSheet({
         <Text style={{ color: colors.textSecondary }}>
           {reviewing ? 'Review the text before inserting it.' : `Write a short line with your pen. Language: ${label}.`}
         </Text>
+        {!reviewing && <View style={styles.buttons}>
+          <Text accessibilityLiveRegion="polite" style={{ color: colors.textSecondary }}>{modeLabel}</Text>
+          {useBooxPen && <InkButton title={useRawPen ? 'Use Android pen' : 'Try BOOX pen again'}
+            disabled={!!busy} onPress={() => setUseRawPen(value => !value)} />}
+        </View>}
         <View style={[styles.body, { borderColor: colors.border }]}>
-          <AndroidInkPad ref={pad} style={StyleSheet.absoluteFill} useBooxPen={useBooxPen}
+          <AndroidInkPad ref={pad} style={StyleSheet.absoluteFill} useBooxPen={useRawPen}
+            onPenMode={({ nativeEvent }) => setPenMode(nativeEvent.mode)}
             accessibilityLabel="Handwriting area" importantForAccessibility={reviewing ? 'no-hide-descendants' : 'yes'}
             inputEnabled={!busy && !reviewing}
             onStrokeCount={({ nativeEvent }) => setCount(nativeEvent.count)} />

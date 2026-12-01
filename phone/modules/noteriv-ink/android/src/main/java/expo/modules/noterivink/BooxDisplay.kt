@@ -11,9 +11,22 @@ internal object BooxDisplay {
     it.startsWith("onyx", ignoreCase = true) || it.equals("boox", ignoreCase = true)
   }
 
-  fun refresh(view: View, full: Boolean = false) {
-    if (!isBoox || !view.isAttachedToWindow) return
-    callSdk { EpdController.invalidate(view, if (full) UpdateMode.GC else UpdateMode.GU) }
+  fun refresh(view: View, mode: UpdateMode): Boolean {
+    if (!isBoox || !view.isAttachedToWindow || !view.hasWindowFocus()) return false
+    return callSdk { EpdController.invalidate(view, mode) }
+  }
+
+  fun optimizeReading(view: View, enabled: Boolean): Boolean {
+    if (!isBoox || !view.isAttachedToWindow) return false
+    var applied = false
+    return callSdk {
+      applied = if (enabled) {
+        EpdController.setViewDefaultUpdateMode(view, UpdateMode.REGAL)
+        EpdController.getViewDefaultUpdateMode(view) == UpdateMode.REGAL
+      } else {
+        EpdController.resetViewUpdateMode(view)
+      }
+    } && applied
   }
 
   /** Some firmware versions lack parts of the vendor API. Keep Android input available. */

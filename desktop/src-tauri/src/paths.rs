@@ -53,15 +53,12 @@ pub fn expand_tilde(input: &str) -> PathBuf {
     PathBuf::from(input)
 }
 
-fn home_dir() -> Option<PathBuf> {
-    if let Some(h) = std::env::var_os("HOME") {
-        return Some(PathBuf::from(h));
-    }
+pub(crate) fn home_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     if let Some(h) = std::env::var_os("USERPROFILE") {
         return Some(PathBuf::from(h));
     }
-    None
+    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 /// User data dir.

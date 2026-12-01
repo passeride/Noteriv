@@ -166,6 +166,10 @@ interface ElectronAPI {
   isSetupComplete: () => Promise<boolean>;
   getVaults: () => Promise<Vault[]>;
   getActiveVault: () => Promise<Vault | null>;
+  cloneGitHubVault: (data: {
+    name: string; parent?: string; folder: string; remote: string;
+    username: string; token: string; autoSync: boolean;
+  }) => Promise<{ vault: Vault; credentialWarning: string | null }>;
   createVault: (data: {
     name: string;
     vaultPath: string;

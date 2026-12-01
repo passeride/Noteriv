@@ -314,18 +314,58 @@ fn select_initial_branch(path: &Path, branch: &str) -> Result<()> {
     result
 }
 
+fn clone_destination_is_empty(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Ok(fs::read_dir(path).map_err(io)?.next().is_none()),
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(io(error)),
+    }
+}
+
+fn stage_clone(path: &Path, clone: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    if !clone_destination_is_empty(path)? {
+        return Err(fail("The destination already contains files. Choose another folder, or open it as an existing vault."));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(io)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".noteriv-clone-")
+        .tempdir_in(parent)
+        .map_err(io)?;
+    let checkout = staging.path().join("worktree");
+    clone(&checkout)?;
+    // Only remove an empty directory, including one left by an old setup.
+    // A retry or a concurrent writer must never lose existing files.
+    match fs::remove_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io(error)),
+    }
+    fs::rename(checkout, path).map_err(io)
+}
+
 pub fn clone_repository(remote: &str, path: &Path, creds: &Credentials) -> Result<()> {
     check_credentials(remote, creds)?;
-    if path.exists() && fs::read_dir(path).map_err(io)?.next().is_some() {
-        return Err(fail("Clone destination must be empty"));
-    }
-    let mut fetch = FetchOptions::new();
-    fetch.remote_callbacks(callbacks(creds));
-    fetch.follow_redirects(git2::RemoteRedirect::None);
-    git2::build::RepoBuilder::new()
-        .fetch_options(fetch)
-        .clone(remote, path)?;
-    init(path)
+    stage_clone(path, |checkout| {
+        retry_fetch(|| {
+            let mut fetch = FetchOptions::new();
+            fetch.remote_callbacks(callbacks(creds));
+            fetch.follow_redirects(git2::RemoteRedirect::None);
+            git2::build::RepoBuilder::new()
+                .remote_create(|repo, name, url| {
+                    repo.config()?.set_bool("core.symlinks", false)?;
+                    repo.remote(name, url)
+                })
+                .fetch_options(fetch)
+                .clone(remote, checkout)?;
+            Ok(())
+        })?;
+        init(checkout)
+    })
 }
 pub fn set_remote(path: &Path, remote: &str) -> Result<()> {
     let repo = Repository::open(path)?;
@@ -1168,6 +1208,32 @@ mod merge_tests {
         repo.reference(&format!("refs/remotes/origin/{branch}"), oid, true, "test")
             .unwrap();
     }
+    #[test]
+    fn staged_clone_leaves_existing_files_and_can_retry_after_a_partial_checkout() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("vault");
+        fs::create_dir(&dest).unwrap();
+        let partial = stage_clone(&dest, |checkout| {
+            fs::create_dir(checkout).map_err(io)?;
+            fs::write(checkout.join("partial.md"), "partial").map_err(io)?;
+            Err(fail("download interrupted"))
+        });
+        assert!(partial.is_err());
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+
+        stage_clone(&dest, |checkout| {
+            fs::create_dir(checkout).map_err(io)?;
+            fs::write(checkout.join("note.md"), "keep this").map_err(io)
+        })
+        .unwrap();
+        assert!(stage_clone(&dest, |_| panic!("nonempty destination must be rejected")).is_err());
+        assert_eq!(
+            fs::read_to_string(dest.join("note.md")).unwrap(),
+            "keep this"
+        );
+    }
+
     #[test]
     fn failed_first_sync_keeps_the_configured_branch_and_can_retry_with_a_corrected_branch() {
         let vault = tempfile::tempdir().unwrap();

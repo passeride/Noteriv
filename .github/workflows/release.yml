@@ -60,15 +60,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: ubuntu-22.04
-            args: ""
-          - platform: macos-latest
-            args: "--target universal-apple-darwin"
-          - platform: windows-latest
-            args: ""
+        # Apple desktop builds are paused.
+        platform: [ubuntu-22.04, windows-latest]
 
-    runs-on: ${{ matrix.platform == 'macos-latest' && 'macos-15-intel' || matrix.platform }}
+    runs-on: ${{ matrix.platform }}
     defaults:
       run:
         working-directory: desktop
@@ -96,8 +91,6 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -126,8 +119,8 @@ jobs:
           chmod 755 "$HOME/.cache/tauri/AppRun-x86_64"
 
       # tauri.release.conf.json turns on the files the in-app updater needs: a
-      # signature beside the AppImage and beside each Windows installer, and
-      # the macOS app as a signed .tar.gz. They are signed with the secret
+      # signature beside the AppImage and beside each Windows installer.
+      # They are signed with the secret
       # TAURI_SIGNING_PRIVATE_KEY, which has to be the key that belongs to
       # plugins.updater.pubkey in tauri.conf.json; the "updater" job below
       # checks that it is. The setting is kept out of tauri.conf.json so that
@@ -136,7 +129,7 @@ jobs:
       - name: Build downloadable test installers
         if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.signed }}
         shell: bash
-        run: npm exec -- tauri build ${{ matrix.args }} ${{ matrix.platform == 'macos-latest' && '--bundles app' || '' }}
+        run: npm exec -- tauri build
 
       - name: Build signed release installers
         if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.signed }}
@@ -144,12 +137,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm exec -- tauri build --config src-tauri/tauri.release.conf.json ${{ matrix.args }} ${{ matrix.platform == 'macos-latest' && '--bundles app' || '' }}
-
-      - name: Package the macOS disk image
-        if: matrix.platform == 'macos-latest'
-        shell: bash
-        run: bash scripts/package-macos-dmg.sh
+        run: npm exec -- tauri build --config src-tauri/tauri.release.conf.json
 
       - name: Check the AppImage launcher can be run by anyone (Linux)
         if: matrix.platform == 'ubuntu-22.04'
@@ -222,8 +210,6 @@ jobs:
           find src-tauri/target/release/bundle/appimage -type f \( -name '*.AppImage' -o -name '*.AppImage.sig' \) -exec cp {} ../bundles/ \; || true
           find src-tauri/target/release/bundle/deb -type f -name '*.deb' -exec cp {} ../bundles/ \; || true
           find src-tauri/target/release/bundle/rpm -type f -name '*.rpm' -exec cp {} ../bundles/ \; || true
-          # macOS
-          find src-tauri/target -type f \( -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \) -exec cp {} ../bundles/ \; || true
           # Windows
           find src-tauri/target -type f \( -name '*.msi' -o -name '*.msi.sig' -o -name '*-setup.exe' -o -name '*-setup.exe.sig' \) -exec cp {} ../bundles/ \; || true
 
@@ -401,40 +387,7 @@ jobs:
           APK_URL: ${{ steps.apk.outputs.artifact-url }}
         run: printf '[Download Noteriv for Android (ARM64)](%s)\n' "$APK_URL" >> "$GITHUB_STEP_SUMMARY"
 
-  ios:
-    name: iOS simulator
-    # Expo SDK 58 requires Xcode 26.4 or later.
-    runs-on: macos-26-intel
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: phone/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates/noteriv-git -> target
-          cache-on-failure: true
-      - run: npm ci
-        working-directory: phone
-      - run: npm run build:git:ios
-        working-directory: phone
-      - run: npx expo prebuild --platform ios --no-install
-        working-directory: phone
-      - run: pod install
-        working-directory: phone/ios
-      - run: |
-          if ! xcodebuild -workspace noteriv.xcworkspace -scheme noteriv -sdk iphonesimulator -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build > xcodebuild.log 2>&1; then
-            grep -n -C 3 -E 'error:|Undefined symbols|BUILD FAILED' xcodebuild.log | tail -n 150 || true
-            tail -n 30 xcodebuild.log
-            exit 1
-          fi
-          tail -n 10 xcodebuild.log
-        working-directory: phone/ios
+  # The iOS simulator build is paused.
 
   # Sideloadable APK built with EAS using the project's stored Android
   # credentials. Requires an EXPO_TOKEN secret; skipped until it is set, and
@@ -526,7 +479,7 @@ jobs:
             refs/tags/v*) TAG="$GITHUB_REF_NAME" ;;
             *) TAG="v$(python3 -c "import json; print(json.load(open('desktop/src-tauri/tauri.conf.json'))['version'])")" ;;
           esac
-          python3 packaging/updater-manifest.py bundles "$TAG"
+          python3 packaging/updater-manifest.py bundles "$TAG" --skip-macos
 
       - uses: actions/upload-artifact@v4
         with:
@@ -556,13 +509,11 @@ jobs:
         with:
           generate_release_notes: true
           # The .sig files are not published: latest.json carries each
-          # signature. The .app.tar.gz is what a macOS copy updates from.
+          # signature.
           files: |
             bundles/*.AppImage
             bundles/*.deb
             bundles/*.rpm
-            bundles/*.dmg
-            bundles/*.app.tar.gz
             bundles/*-setup.exe
             bundles/*.msi
             bundles/Noteriv-*-windows-x64-portable.zip

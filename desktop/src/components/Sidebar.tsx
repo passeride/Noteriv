@@ -22,6 +22,7 @@ interface SidebarProps {
   onEditDecoration?: (path: string) => void;
   onRecoverDeleted?: () => void;
   onFileHistory?: (path: string) => void;
+  onLocationError: (message: string) => void;
   vault: Vault | null;
   currentFile: string | null;
   onFileSelect: (filePath: string) => void;
@@ -391,6 +392,7 @@ function Sidebar({
   onEditDecoration,
   onRecoverDeleted,
   onFileHistory,
+  onLocationError,
 }: SidebarProps) {
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
@@ -886,14 +888,18 @@ function Sidebar({
     items.push({ label: "", separator: true, onClick: () => {} });
     items.push({
       label: entry.isDirectory ? "Open Folder Location" : "Open File Location",
-      onClick: () => window.electronAPI.openPath(entry.isDirectory ? entry.path : contextMenu.parentDir),
+      onClick: () => {
+        void window.electronAPI.revealPath(entry.path).catch(error => {
+          onLocationError(typeof error === "string" ? error : "Could not open the file location.");
+        });
+      },
     });
     items.push({
       label: entry.isDirectory ? "Copy Folder Path" : "Copy File Path",
       onClick: () => navigator.clipboard.writeText(entry.path),
     });
     return items;
-  }, [contextMenu, vault, handleNewFileIn, handleNewFolderIn, startRename, handleDelete, selectedFiles, handleMergeNotes, handleDeleteSelected, onAnalyzeNote, onToggleBookmark, onEditDecoration, onRecoverDeleted, onFileHistory]);
+  }, [contextMenu, vault, handleNewFileIn, handleNewFolderIn, startRename, handleDelete, selectedFiles, handleMergeNotes, handleDeleteSelected, onAnalyzeNote, onToggleBookmark, onEditDecoration, onRecoverDeleted, onFileHistory, onLocationError]);
 
   const rootOrder = useFolderOrder(collapsed ? undefined : vault?.path, entries, fileSort, vault?.path);
   if (collapsed) return null;

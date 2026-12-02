@@ -229,6 +229,7 @@ interface ElectronAPI {
   // Shell
   openExternal: (url: string) => Promise<void>;
   openPath: (filePath: string) => Promise<string>;
+  revealPath: (filePath: string) => Promise<void>;
 
   // Vault file watcher
   onVaultChanged: (callback: (filePath: string) => void) => () => void;

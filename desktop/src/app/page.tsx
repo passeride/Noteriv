@@ -3260,6 +3260,7 @@ function Home() {
           <Sidebar
             decorationFor={decorationFor}
             onEditDecoration={editDecoration}
+            onLocationError={showStatusNote}
             onRecoverDeleted={recoverDeletedFromSidebar}
             onFileHistory={openFileHistoryFromSidebar}
             vault={activeVault}

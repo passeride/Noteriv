@@ -52,7 +52,8 @@ import MarkdownPreview from '@/components/MarkdownPreview';
 import AttachmentPreview from '@/components/AttachmentPreview';
 import { filePreviewKind } from '@/lib/file-preview';
 import BoardView from '@/components/BoardView';
-import FileDrawer from '@/components/FileDrawer';
+import FileDrawer, { type FileDrawerHandle } from '@/components/FileDrawer';
+import { useFileDrawerMotion } from '@/components/useFileDrawerMotion';
 import { rename as renameFile, listAllMarkdownFiles } from '@/lib/file-system';
 import { lintMarkdown, LintWarning } from '@/lib/markdown-lint';
 import { isBoardContent, isBoardFile } from '@/lib/board-utils';
@@ -156,7 +157,9 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     setStartCreating(false);
   }, []);
 
+  const drawerRef = useRef<FileDrawerHandle>(null);
   const handleBack = useCallback(() => {
+    if (drawerRef.current) { drawerRef.current.back(); return; }
     if (inkTarget) { setInkTarget(undefined); return; }
     if (inlineLauncher) {
       Keyboard.dismiss();
@@ -404,10 +407,11 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
   const openCommands = useCallback(() => openOverlay('commands'), [openOverlay]);
   const pullDownCommands = vault && !overlay && !menuVisible && Platform.OS !== 'web' ? openCommands : undefined;
   const openFiles = useCallback(() => openOverlay('files'), [openOverlay]);
+  const drawer = useFileDrawerMotion(overlay === 'files', openFiles);
   const openSearch = useCallback(() => openOverlay('search'), [openOverlay]);
   const openDetails = useCallback(() => { setMenuVisible(false); Keyboard.dismiss(); setDetailsVisible(true); }, []);
   const newEntry = () => { setStartCreating(true); openFiles(); };
-  const canSwipeFiles = !!vault && !overlay && !menuVisible && Platform.OS !== 'web';
+  const canSwipeFiles = !!vault && !overlay && !menuVisible && !inkTarget && Platform.OS !== 'web';
   const hasMarkdownNote = !!displayedPath && !loadingNote && !isBoard;
   const canWriteInk = !!androidInk && !!vault && hasMarkdownNote &&
     currentFile === displayedPath && /\.(md|markdown)$/i.test(displayedPath);
@@ -491,10 +495,10 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
       setPinchFontSize(undefined);
     },
   });
-  const bodySwipe = useFileSwipes(canSwipeFiles, openFiles, openCommands, forward,
+  const bodySwipe = useFileSwipes(canSwipeFiles, drawer, openCommands, forward,
     isEditing && !usesLiveEditor && !settings.wordWrap);
   const noteGestures = useSimultaneousGestures(bodySwipe, pinch);
-  const headerSwipe = useFileSwipes(canSwipeFiles, openFiles, openCommands, forward);
+  const headerSwipe = useFileSwipes(canSwipeFiles, drawer, openCommands, forward);
   const headerScroll = useSharedValue(0);
   const { gesture: headerPull } = useCommandPull(pullDownCommands, headerScroll);
   const headerGestures = useExclusiveGestures(headerSwipe, headerPull);
@@ -506,7 +510,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     openFileDestination({ path: notePath, ...(targetLine ? { line: String(targetLine) } : {}) });
   };
   const {
-    commands: libraryCommands, syncVault, syncBusy, syncMessage, syncStatusVisible,
+    commands: libraryCommands, tools: drawerTools, syncVault, syncBusy, syncMessage, syncStatusVisible,
     openSyncStatus, closeSyncStatus, openSyncSettings,
   } = useFilePanelActions({ openFile: openNote, openSearch, root });
   const [historyPath, setHistoryPath] = useState<string>();
@@ -597,7 +601,8 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
       <View style={styles.container}>
-      <View style={styles.container} importantForAccessibility={inlineLauncher ? 'no-hide-descendants' : 'auto'}>
+      <View style={styles.container} accessibilityElementsHidden={overlay === 'files'}
+        importantForAccessibility={inlineLauncher || overlay === 'files' ? 'no-hide-descendants' : 'auto'}>
       {vault && historyPath && <GitFileHistory key={`${vault.path}:${historyPath}`} vaultPath={vault.path}
         filePath={historyPath} onClose={() => setHistoryPath(undefined)} />}
       {/* Header */}
@@ -988,8 +993,9 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
         </KeyboardAvoidingView>
       </Modal>
       </View>
-      {vault && overlay === 'files' && (
-        <FileDrawer key={vault.id} vaultPath={vault.path} notePath={displayedPath || vault.path}
+      {vault && drawer.visible && (
+        <FileDrawer ref={overlay === 'files' ? drawerRef : undefined} open={overlay === 'files'} motion={drawer} tools={drawerTools}
+          key={vault.id} vaultPath={vault.path} notePath={displayedPath || vault.path}
           editIconPath={editIconPath} vaultName={vault.name} fileCommands={libraryCommands} startCreating={startCreating}
           onVaultChange={() => { if (!root) router.dismissTo('/'); }} onRefresh={refreshFiles}
           onPullToRefresh={syncVault} navigateIntoFolders={settings.fileDrawerBreadcrumbs} opening={settings.fileDrawerOpening} syncMessage={syncMessage}
@@ -1001,7 +1007,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
           commands={commands} vaultPath={vault.path} onClose={closeOverlay} onFileSelect={openNote}
           draft={isDirty && currentFile ? { path: currentFile, text: content } : undefined} />
       )}
-      {overlay !== 'files' && !syncStatusVisible && <SyncToast message={syncMessage} />}
+      {!drawer.visible && !syncStatusVisible && <SyncToast message={syncMessage} />}
       {vault?.gitRemote && syncStatusVisible && (
         <SyncStatusSheet vaultPath={vault.path} busy={syncBusy} syncMessage={syncMessage} onSync={() => void syncVault()}
           onClose={closeSyncStatus} onSettings={openSyncSettings} />

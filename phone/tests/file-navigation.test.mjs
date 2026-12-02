@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FileForwardHistory, fileSwipeAction } from '@/lib/file-navigation';
+import { FileForwardHistory, fileDrawerProgress, fileSwipeAction, shouldOpenFileDrawer } from '@/lib/file-navigation';
 
 test('separates the forward swipe from the command and file gestures', () => {
   assert.equal(fileSwipeAction(22, 400, 59, 8, false), 'files');
@@ -33,4 +33,22 @@ test('a newly opened file discards the old forward branch', () => {
   history.back({ key: 'b' }, a, { path: 'B.md' });
   history.clear();
   assert.equal(history.forward(a), undefined);
+});
+
+
+test('drawer progress follows the finger in both directions and stays within the panel', () => {
+  const width = 280;
+  assert.equal(fileDrawerProgress(140, width), 0.5);
+  assert.equal(fileDrawerProgress(56, width), 0.2);
+  assert.equal(fileDrawerProgress(-20, width), 0);
+  assert.equal(fileDrawerProgress(340, width), 1);
+});
+
+test('drawer snaps according to distance and release direction', () => {
+  const width = 280;
+  assert.equal(shouldOpenFileDrawer(0.5, 0, width), true);
+  assert.equal(shouldOpenFileDrawer(0.4, 0, width), false);
+  assert.equal(shouldOpenFileDrawer(0.3, 900, width), true);
+  assert.equal(shouldOpenFileDrawer(0.5, -900, width), false);
+  assert.equal(shouldOpenFileDrawer(0.08, 1800, width), false);
 });

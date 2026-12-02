@@ -1,3 +1,5 @@
+import type { Ionicons } from '@expo/vector-icons';
+import type { ComponentProps } from 'react';
 import { useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { EditorCommand } from '@/components/QuickLauncher';
@@ -7,6 +9,8 @@ import { getRandomNote } from '@/lib/random-note';
 import { describeOutcome } from '@/lib/webdav-sync';
 import { useGitSyncActivity } from '@/lib/git-sync-progress';
 import { hasGitHistory } from '@/lib/git-history';
+
+export type FileDrawerTool = EditorCommand & { icon: ComponentProps<typeof Ionicons>['name'] };
 
 export function useFilePanelActions({
   openFile, openSearch, root = false,
@@ -71,6 +75,13 @@ export function useFilePanelActions({
   const openSyncStatus = () => setSyncStatusVisible(true);
   const closeSyncStatus = () => setSyncStatusVisible(false);
   const openSyncSettings = () => push({ pathname: '/settings', params: { section: 'vault' } });
+  const tools: FileDrawerTool[] = [
+    { label: 'Calendar', icon: 'calendar-outline', run: () => push('/calendar') },
+    { label: 'Vault graph', icon: 'git-network-outline', run: () => push('/graph') },
+    { label: 'Daily note', icon: 'today-outline', run: () => void openLibraryNote('daily') },
+    { label: 'Flashcards', icon: 'albums-outline', run: () => push('/flashcards') },
+    { label: 'Settings', icon: 'settings-outline', run: () => push('/settings') },
+  ];
   const commands: EditorCommand[] = [
     ...(vault ? [
       { label: 'Sort files by last change', run: () => updateWorkspace({ fileDrawerSort: 'last-change' }) },
@@ -80,15 +91,11 @@ export function useFilePanelActions({
     ...(vault?.gitRemote ? [{ label: 'Git: Sync status', run: openSyncStatus }] : []),
     ...(vault && hasGitHistory(vault.path) ? [{ label: 'Recover deleted files (Git)', run: () => push({ pathname: '/trash', params: { git: '1' } }) }] : []),
     ...(syncProvider && !syncBusy ? [{ label: `${syncProvider}: Sync now`, run: () => void syncVault() }] : []),
-    { label: 'Daily note', run: () => void openLibraryNote('daily') },
-    { label: 'Calendar', run: () => push('/calendar') },
-    { label: 'Flashcards', run: () => push('/flashcards') },
-    { label: 'Vault graph', run: () => push('/graph') },
+    ...tools,
     { label: 'Random note', run: () => void openLibraryNote('random') },
     { label: 'Quick open or search', run: openSearch },
-    { label: 'Settings', run: () => push('/settings') },
     ...(vault?.homeFile && !root ? [{ label: 'Start note', run: () => { if (flushFile()) router.dismissTo('/'); } }] : []),
   ];
 
-  return { commands, syncVault, syncBusy, syncMessage, syncStatusVisible, openSyncStatus, closeSyncStatus, openSyncSettings };
+  return { commands, tools, syncVault, syncBusy, syncMessage, syncStatusVisible, openSyncStatus, closeSyncStatus, openSyncSettings };
 }

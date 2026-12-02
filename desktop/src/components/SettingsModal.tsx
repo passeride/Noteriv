@@ -89,6 +89,9 @@ interface SettingsModalProps {
   vaultPath: string;
   vault: Vault | null;
   onBeforeGitOperation: () => Promise<void>;
+  onSwitchGitBranch: (branch: string) => Promise<void>;
+  initialSection?: Section;
+  switchingBranch: boolean;
   onSettingsChange: (settings: AppSettings) => void;
   onHotkeysChange: (hotkeys: HotkeyBinding[]) => void;
   onVaultUpdate: (vault: Vault) => void;
@@ -106,6 +109,9 @@ export default function SettingsModal({
   vaultPath,
   vault,
   onBeforeGitOperation,
+  onSwitchGitBranch,
+  initialSection = "general",
+  switchingBranch,
   onSettingsChange,
   onHotkeysChange,
   onVaultUpdate,
@@ -114,7 +120,7 @@ export default function SettingsModal({
   pluginTabs = [],
   onClose,
 }: SettingsModalProps) {
-  const [active, setActive] = useState<Section>("general");
+  const [active, setActive] = useState<Section>(initialSection);
   const [syncTab, setSyncTab] = useState<"status" | "github" | "self-hosted" | "options">(vault?.gitRemote ? "status" : "github");
   const [githubMethod, setGithubMethod] = useState<"token" | "app">("token");
   const [serverMethod, setServerMethod] = useState<"https" | "ssh">(vault?.gitRemote && !vault.gitRemote.startsWith("https://") ? "ssh" : "https");
@@ -786,9 +792,9 @@ export default function SettingsModal({
     const showTokenInput = !isConnected || editingToken;
     const remoteDirty = (vault?.gitRemote || "") !== remoteUrl.trim();
     const hostInfo = gitHostInfo(vault?.gitRemote || remoteUrl);
-    const panel = (section: "status" | "author" | "ssh" | "github") => vault && <GitSyncPanel key={`${vault.id}-${section}`} vault={vault} before={onBeforeGitOperation} section={section} />;
+    const panel = (section: "status" | "author" | "ssh" | "github") => vault && <GitSyncPanel key={`${vault.id}-${section}`} vault={vault} before={onBeforeGitOperation} onSwitchBranch={onSwitchGitBranch} section={section} />;
     return <div className="st-section">
-      <SyncTabs id="git-setup" label="Git sync settings" value={syncTab} onChange={setSyncTab} items={[
+      <SyncTabs id="git-setup" label="Git sync settings" value={syncTab} onChange={tab => { if (!switchingBranch) setSyncTab(tab); }} items={[
         { value: "status", label: "Status" }, { value: "github", label: "GitHub" },
         { value: "self-hosted", label: "Self-hosted" }, { value: "options", label: "Options" },
       ]} />
@@ -1200,6 +1206,7 @@ export default function SettingsModal({
           {SECTIONS.map((s) => (
             <button
               key={s.id}
+              disabled={switchingBranch}
               className={`st-nav-item${!pluginTab && active === s.id ? " st-nav-active" : ""}`}
               onClick={() => { setActive(s.id); setActivePluginTab(null); }}
             >
@@ -1213,6 +1220,7 @@ export default function SettingsModal({
               {pluginTabs.map((tab) => (
                 <button
                   key={tab.id}
+                  disabled={switchingBranch}
                   className={`st-nav-item${pluginTab?.id === tab.id ? " st-nav-active" : ""}`}
                   onClick={() => setActivePluginTab(tab.id)}
                 >
@@ -1233,7 +1241,7 @@ export default function SettingsModal({
             <h2 className="st-title">
               {pluginTab ? pluginTab.name : SECTIONS.find((s) => s.id === active)?.label}
             </h2>
-            <button onClick={onClose} className="settings-close-btn">
+            <button onClick={onClose} disabled={switchingBranch} className="settings-close-btn">
               <svg width="14" height="14" viewBox="0 0 14 14">
                 <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
               </svg>

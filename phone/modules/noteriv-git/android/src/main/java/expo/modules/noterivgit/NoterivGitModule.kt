@@ -28,6 +28,10 @@ class NoterivGitModule : Module() {
     Function("setPluginShortcuts") { bindings: List<String> ->
       NoterivPluginKeys.bindings = bindings.toSet()
     }
+    Function("readProgress") { id: String ->
+      val request = JSONObject().put("action", "progress").put("dir", "").put("progressId", id)
+      NativeGit.execute(request.toString())
+    }
     AsyncFunction("execute") { request: String ->
       val context = appContext.reactContext ?: error("Application context unavailable")
       val json = JSONObject(request)

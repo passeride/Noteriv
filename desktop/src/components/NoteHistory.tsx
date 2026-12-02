@@ -55,9 +55,11 @@ export default function NoteHistory({
     let cancelled = false;
     async function load() {
       setLoadingContent(true);
+      setSelectedContent(null);
       const entry = history[selectedIdx];
       if (!entry) return;
-      const content = await getFileAtCommit(vaultPath, filePath, entry.hash);
+      const historicalPath = entry.path ? `${vaultPath.replace(/[\\/]+$/, "")}/${entry.path}` : filePath;
+      const content = entry.exists === false ? null : await getFileAtCommit(vaultPath, historicalPath, entry.hash);
       if (!cancelled) {
         setSelectedContent(content);
         setLoadingContent(false);
@@ -197,7 +199,7 @@ export default function NoteHistory({
                   <button
                     className="nh-restore-btn"
                     onClick={handleRestore}
-                    disabled={selectedContent === null}
+                    disabled={loadingContent || selectedContent === null}
                     title="Replace current content with this version"
                   >
                     Restore this version
@@ -211,7 +213,7 @@ export default function NoteHistory({
                       <span>Loading version...</span>
                     </div>
                   ) : (
-                    diffLines.map((dl, i) => (
+                    selectedContent === null ? <div className="nh-empty">This version is deleted, binary, or unavailable.</div> : diffLines.map((dl, i) => (
                       <div
                         key={i}
                         className={`nh-diff-line nh-diff-${dl.type}`}

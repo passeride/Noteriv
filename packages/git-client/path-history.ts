@@ -4,6 +4,21 @@ export interface GitCommit {
   /** Unix seconds, as returned by the native Git bridge. */
   date: string;
   message: string;
+  /** Path at this revision (may differ after a rename). */
+  path?: string;
+  exists?: boolean;
+}
+
+export interface DeletedGitFile {
+  path: string;
+  revision: string;
+  deletedAt: string | null;
+  message: string;
+  size: number;
+}
+export interface DeletedGitFiles {
+  files: DeletedGitFile[];
+  truncated: boolean;
 }
 
 export interface PathActivity extends GitCommit {

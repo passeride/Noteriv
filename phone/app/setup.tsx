@@ -35,6 +35,7 @@ interface GitHubRepo {
   description: string | null;
   private: boolean;
   clone_url: string;
+  default_branch?: string;
   html_url: string;
 }
 
@@ -193,14 +194,17 @@ export default function SetupScreen() {
       // If git is enabled, determine the remote URL
       if (enableGit && ghUser) {
         let gitRemote: string | null = null;
+        let gitBranch = 'main';
 
         if (createNewRepo && newRepoName.trim()) {
           const repo = await createGitHubRepo();
           if (repo) {
             gitRemote = repo.clone_url;
+            gitBranch = repo.default_branch || gitBranch;
           }
         } else if (selectedRepo) {
           gitRemote = selectedRepo.clone_url;
+          gitBranch = selectedRepo.default_branch || gitBranch;
         }
 
         // Store git config and token
@@ -208,6 +212,8 @@ export default function SetupScreen() {
           const { updateVault } = await import('@/lib/vault');
           await updateVault(vault.id, {
             gitRemote,
+            gitBranch,
+            gitProvider: 'github',
             autoSync,
           });
           // Save the GitHub token so sync can use it
@@ -268,7 +274,7 @@ export default function SetupScreen() {
                 color={colors.blue}
               />
             </View>
-            <Text style={[styles.title, { color: colors.textPrimary }]}>Welcome to Noteriv</Text>
+            <Text testID="noteriv-setup-welcome" style={[styles.title, { color: colors.textPrimary }]}>Welcome to Noteriv</Text>
             <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
               A beautiful markdown editor for your notes, ideas, and everything
               in between.

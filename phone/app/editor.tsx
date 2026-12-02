@@ -1,4 +1,7 @@
-import { pluginEvents } from '@/lib/plugin-events';
+import { pluginEvents, setPluginSelection } from '@/lib/plugin-events';
+import { androidInk, isBoox } from '@/lib/android-ink';
+import { insertHandwriting, type InkSelection } from '@/lib/handwriting';
+import HandwritingSheet from '@/components/HandwritingSheet';
 import { PluginStatusBar, usePluginCommands } from '@/components/MobilePluginHost';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
@@ -8,6 +11,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   Alert,
+  ToastAndroid,
   Linking,
   BackHandler,
   ActivityIndicator,
@@ -43,11 +47,13 @@ import QuickLauncher, { type EditorCommand } from '@/components/QuickLauncher';
 import NoteDetails from '@/components/NoteDetails';
 import SyncStatusSheet from '@/components/SyncStatusSheet';
 import SyncToast from '@/components/SyncToast';
+import { usePluginUpdateCommands } from '@/components/PluginUpdateNotice';
 import MarkdownPreview from '@/components/MarkdownPreview';
 import AttachmentPreview from '@/components/AttachmentPreview';
 import { filePreviewKind } from '@/lib/file-preview';
 import BoardView from '@/components/BoardView';
-import FileDrawer from '@/components/FileDrawer';
+import FileDrawer, { type FileDrawerHandle } from '@/components/FileDrawer';
+import { useFileDrawerMotion } from '@/components/useFileDrawerMotion';
 import { rename as renameFile, listAllMarkdownFiles } from '@/lib/file-system';
 import { lintMarkdown, LintWarning } from '@/lib/markdown-lint';
 import { isBoardContent, isBoardFile } from '@/lib/board-utils';
@@ -84,6 +90,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     currentFile,
     content,
     setContent,
+    applyPluginEdit,
     setCurrentFile,
     saveFile,
     flushFile,
@@ -113,6 +120,10 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
   const [startCreating, setStartCreating] = useState(false);
   const [detailsVisible, setDetailsVisible] = useState(false);
   const [menuVisible, setMenuVisible] = useState(false);
+  const [inkTarget, setInkTarget] = useState<{
+    vaultId: string; path: string; content: string; selection?: InkSelection;
+  }>();
+  const eInkEnabled = isBoox && settings.booxEink;
   const [renameVisible, setRenameVisible] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [focusMode, setFocusMode] = useState(false);
@@ -146,7 +157,10 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     setStartCreating(false);
   }, []);
 
+  const drawerRef = useRef<FileDrawerHandle>(null);
   const handleBack = useCallback(() => {
+    if (drawerRef.current) { drawerRef.current.back(); return; }
+    if (inkTarget) { setInkTarget(undefined); return; }
     if (inlineLauncher) {
       Keyboard.dismiss();
       closeOverlay();
@@ -162,7 +176,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     }
     void setCurrentFile(null);
     goBackInFiles();
-  }, [closeOverlay, flushFile, inlineLauncher, root, setCurrentFile, router, goBackInFiles]);
+  }, [closeOverlay, flushFile, inkTarget, inlineLauncher, root, setCurrentFile, router, goBackInFiles]);
 
   useFocusEffect(useCallback(() => {
     if ((path || root) && activePath.current !== (path ?? null)) void setCurrentFile(path ?? null);
@@ -332,7 +346,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     return () => clearTimeout(timer);
   }, [loadingNote]);
 
-  const collapsibleHeader = !!displayedPath && !loadingNote && !focusMode && !isBoard && !usesLiveEditor &&
+  const collapsibleHeader = !eInkEnabled && !!displayedPath && !loadingNote && !focusMode && !isBoard && !usesLiveEditor &&
     (workspace.viewMode === 'preview' || !!anchor);
   const [headerHeight, setHeaderHeight] = useState(0);
   const [headerHidden, setHeaderHidden] = useState(false);
@@ -364,10 +378,12 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
       }
     },
     onEndDrag: () => {
-      headerTravel.value = withTiming(!scrollingUp.value && headerTravel.value >= headerHeight / 2 ? headerHeight : 0, { duration: 140 });
+      const target = !scrollingUp.value && headerTravel.value >= headerHeight / 2 ? headerHeight : 0;
+      headerTravel.value = withTiming(target, { duration: 140 });
     },
     onMomentumEnd: () => {
-      headerTravel.value = withTiming(!scrollingUp.value && headerTravel.value >= headerHeight / 2 ? headerHeight : 0, { duration: 140 });
+      const target = !scrollingUp.value && headerTravel.value >= headerHeight / 2 ? headerHeight : 0;
+      headerTravel.value = withTiming(target, { duration: 140 });
     },
   });
   const readingHeaderStyle = useAnimatedStyle(() => ({
@@ -391,11 +407,67 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
   const openCommands = useCallback(() => openOverlay('commands'), [openOverlay]);
   const pullDownCommands = vault && !overlay && !menuVisible && Platform.OS !== 'web' ? openCommands : undefined;
   const openFiles = useCallback(() => openOverlay('files'), [openOverlay]);
+  const drawer = useFileDrawerMotion(overlay === 'files', openFiles);
   const openSearch = useCallback(() => openOverlay('search'), [openOverlay]);
   const openDetails = useCallback(() => { setMenuVisible(false); Keyboard.dismiss(); setDetailsVisible(true); }, []);
   const newEntry = () => { setStartCreating(true); openFiles(); };
-  const canSwipeFiles = !!vault && !overlay && !menuVisible && Platform.OS !== 'web';
+  const canSwipeFiles = !!vault && !overlay && !menuVisible && !inkTarget && Platform.OS !== 'web';
   const hasMarkdownNote = !!displayedPath && !loadingNote && !isBoard;
+  const canWriteInk = !!androidInk && !!vault && hasMarkdownNote &&
+    currentFile === displayedPath && /\.(md|markdown)$/i.test(displayedPath);
+  const writingSelection = useRef<{ path: string | null | undefined; mode: string; range: InkSelection | null } | null>(null);
+  const writingMode = usesLiveEditor ? 'live' : isEditing ? 'source' : 'read';
+  const rememberWritingSelection = useCallback((range: InkSelection | null) => {
+    writingSelection.current = { path: displayedPath, mode: writingMode, range };
+  }, [displayedPath, writingMode]);
+
+  const launchHandwriting = () => {
+    if (!canWriteInk || !vault || !displayedPath || inkTarget) return;
+    const current = writingSelection.current;
+    const selection = current?.path === displayedPath && current.mode === writingMode && writingMode !== 'read'
+      ? current.range ?? undefined : undefined;
+    Keyboard.dismiss();
+    setMenuVisible(false);
+    setInkTarget({ vaultId: vault.id, path: displayedPath, content, selection });
+  };
+  const closeHandwriting = useCallback(() => setInkTarget(undefined), []);
+  useEffect(() => {
+    if (inkTarget && (inkTarget.vaultId !== vault?.id || inkTarget.path !== displayedPath)) closeHandwriting();
+  }, [inkTarget, vault?.id, displayedPath, closeHandwriting]);
+  const applyHandwriting = (text: string) => {
+    if (!inkTarget || inkTarget.vaultId !== vault?.id) return false;
+    const updated = insertHandwriting(inkTarget.content, text, inkTarget.selection);
+    if (!applyPluginEdit(inkTarget.path, inkTarget.content, updated.content)) return false;
+    const range = { start: updated.caret, end: updated.caret };
+    if (inkTarget.selection) setPluginSelection(inkTarget.path, range);
+    if (inkTarget.selection) pluginEvents.emit('selection', { path: inkTarget.path, range });
+    closeHandwriting();
+    return true;
+  };
+
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const refreshBoox = useCallback((full: boolean) => {
+    clearTimeout(refreshTimer.current);
+    void androidInk?.refreshDisplay(full).then(applied => {
+      if (full) ToastAndroid.show(applied ? 'Full e-ink refresh requested' : 'BOOX refresh unavailable on this screen', ToastAndroid.SHORT);
+    }).catch(error => {
+      console.warn('BOOX display refresh failed', error);
+      if (full) ToastAndroid.show('BOOX refresh unavailable on this screen', ToastAndroid.SHORT);
+    });
+  }, []);
+  const scheduleBooxRefresh = useCallback(() => {
+    clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(() => refreshBoox(false), 280);
+  }, [refreshBoox]);
+  useFocusEffect(useCallback(() => {
+    if (!eInkEnabled || !displayedPath || !hasMarkdownNote || inkTarget) return;
+    void androidInk?.optimizeReading(true).catch(error => console.warn('Could not set BOOX reading mode', error));
+    scheduleBooxRefresh();
+    return () => {
+      clearTimeout(refreshTimer.current);
+      void androidInk?.optimizeReading(false).catch(error => console.warn('Could not reset BOOX reading mode', error));
+    };
+  }, [displayedPath, eInkEnabled, hasMarkdownNote, inkTarget, scheduleBooxRefresh, workspace.viewMode]));
   const setNoteFontSize = useCallback((size: number) => {
     const nextSize = clampNoteFontSize(size);
     if (nextSize !== settings.fontSize) void updateSettings({ fontSize: nextSize });
@@ -423,10 +495,10 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
       setPinchFontSize(undefined);
     },
   });
-  const bodySwipe = useFileSwipes(canSwipeFiles, openFiles, openCommands, forward,
+  const bodySwipe = useFileSwipes(canSwipeFiles, drawer, openCommands, forward,
     isEditing && !usesLiveEditor && !settings.wordWrap);
   const noteGestures = useSimultaneousGestures(bodySwipe, pinch);
-  const headerSwipe = useFileSwipes(canSwipeFiles, openFiles, openCommands, forward);
+  const headerSwipe = useFileSwipes(canSwipeFiles, drawer, openCommands, forward);
   const headerScroll = useSharedValue(0);
   const { gesture: headerPull } = useCommandPull(pullDownCommands, headerScroll);
   const headerGestures = useExclusiveGestures(headerSwipe, headerPull);
@@ -438,7 +510,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     openFileDestination({ path: notePath, ...(targetLine ? { line: String(targetLine) } : {}) });
   };
   const {
-    commands: libraryCommands, syncVault, syncBusy, syncMessage, syncStatusVisible,
+    commands: libraryCommands, tools: drawerTools, syncVault, syncBusy, syncMessage, syncStatusVisible,
     openSyncStatus, closeSyncStatus, openSyncSettings,
   } = useFilePanelActions({ openFile: openNote, openSearch, root });
   const [historyPath, setHistoryPath] = useState<string>();
@@ -470,14 +542,21 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
     }
   };
   const pluginCommands = usePluginCommands();
+  const extensionUpdateCommands = usePluginUpdateCommands();
   const commands: EditorCommand[] = [
     ...pluginCommands,
+    ...extensionUpdateCommands,
     ...(vault ? [{ label: 'Install plugin from folder', run: () => {
       if (flushFile()) router.push({ pathname: '/plugins', params: { action: 'install' } });
     } }, { label: 'GitHub plugin sources', run: () => {
       if (flushFile()) router.push({ pathname: '/plugins', params: { action: 'sources' } });
     } }] : []),
     ...libraryCommands,
+    ...(canWriteInk ? [{ label: 'Handwriting: Insert into note', run: launchHandwriting }] : []),
+    ...(androidInk ? [{ label: 'Handwriting settings', run: () => {
+      if (flushFile()) router.push({ pathname: '/settings', params: { section: 'writing' } });
+    } }] : []),
+    ...(isBoox ? [{ label: 'BOOX: Refresh e-ink display', run: () => refreshBoox(true) }] : []),
     ...(hasMarkdownNote ? [
       { label: 'Increase note font size', run: () => setNoteFontSize(settings.fontSize + 1) },
       { label: 'Decrease note font size', run: () => setNoteFontSize(settings.fontSize - 1) },
@@ -522,7 +601,8 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.bgPrimary }]}>
       <View style={styles.container}>
-      <View style={styles.container} importantForAccessibility={inlineLauncher ? 'no-hide-descendants' : 'auto'}>
+      <View style={styles.container} accessibilityElementsHidden={overlay === 'files'}
+        importantForAccessibility={inlineLauncher || overlay === 'files' ? 'no-hide-descendants' : 'auto'}>
       {vault && historyPath && <GitFileHistory key={`${vault.path}:${historyPath}`} vaultPath={vault.path}
         filePath={historyPath} onClose={() => setHistoryPath(undefined)} />}
       {/* Header */}
@@ -557,6 +637,10 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
         </TouchableOpacity>
 
         <View style={styles.headerActions}>
+          {isBoox && canWriteInk && <TouchableOpacity accessibilityRole="button" accessibilityLabel="Handwriting"
+            onPress={launchHandwriting} style={styles.headerButton}>
+            <Ionicons name="pencil-outline" size={22} color={colors.accent} />
+          </TouchableOpacity>}
           <TouchableOpacity accessibilityRole="button" accessibilityLabel="Find files and contents"
             onPress={openSearch} onLongPress={openCommands} accessibilityHint="Hold for commands" style={styles.headerButton}>
             <Ionicons name="search" size={22} color={colors.textPrimary} />
@@ -589,6 +673,17 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
               <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>Save note</Text>
             </TouchableOpacity>}
           </>}
+          {canWriteInk && <TouchableOpacity style={styles.menuItem} onPress={launchHandwriting}>
+            <Ionicons name="pencil-outline" size={20} color={colors.accent} />
+            <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>Handwriting</Text>
+          </TouchableOpacity>}
+          {isBoox && <TouchableOpacity style={styles.menuItem} onPress={() => {
+            setMenuVisible(false);
+            refreshBoox(true);
+          }}>
+            <Ionicons name="refresh-outline" size={20} color={colors.accent} />
+            <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>Refresh e-ink display</Text>
+          </TouchableOpacity>}
           {vault?.gitRemote && <TouchableOpacity style={styles.menuItem} onPress={() => { setMenuVisible(false); openSyncStatus(); }}>
             <Ionicons name="sync-outline" size={20} color={colors.accent} />
             <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>Sync status</Text>
@@ -658,6 +753,10 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
             <Ionicons name="time-outline" size={20} color={colors.textPrimary} />
             <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>File Recovery</Text>
           </TouchableOpacity>
+          {canShowHistory && <TouchableOpacity style={styles.menuItem} onPress={() => { setMenuVisible(false); showFileHistory(); }}>
+            <Ionicons name="time-outline" size={20} color={colors.textPrimary} />
+            <Text style={[styles.menuItemText, { color: colors.textPrimary }]}>Git file history</Text>
+          </TouchableOpacity>}
           <TouchableOpacity
             style={styles.menuItem}
             onPress={() => {
@@ -733,67 +832,82 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
         </View>
       )}
 
-      {/* Editor / Preview / Board */}
-      <GestureDetector gesture={noteGestures}>
-        <View style={styles.editorContainer}>
-          {loadingNote ? null : !displayedPath ? (
-            <Text style={{ color: colors.textSecondary, padding: 20 }}>Open a note from the file panel.</Text>
-          ) : isBoard ? (
-            <BoardView content={content} onChange={setContent} />
-          ) : usesLiveEditor ? (
-            <LiveMarkdownEditor
-              key={displayedPath}
-              content={content}
-              vaultPath={vault?.path}
-              notePath={displayedPath}
-              anchor={anchor ?? undefined}
-              onChange={setContent}
-              fontSize={fontSize}
-              pinchGesture={pinch}
-              sideSwipe={bodySwipe}
-              onPullDown={pullDownCommands}
-              focusMode={focusMode}
-              onToggleFocusMode={() => setFocusMode((f) => !f)}
-              onLinkPress={handleLiveLink}
-              onWikiLinkPress={openNoteLink}
-              onToggleTask={handleLiveTask}
-            />
-          ) : isEditing ? (
-            <MarkdownEditor
-              notePath={displayedPath}
-              content={content}
-              onChange={setContent}
-              fontSize={fontSize}
-              wordWrap={settings.wordWrap}
-              pinchGesture={pinch}
-              sideSwipe={bodySwipe}
-              onPullDown={pullDownCommands}
-              lineSpacing={settings.lineHeight}
-              spellCheck={settings.spellCheck}
-              focusMode={focusMode}
-              onToggleFocusMode={() => setFocusMode((f) => !f)}
-            />
-          ) : (
-            <MarkdownPreview
-              content={content}
-              fontSize={fontSize}
-              pinchGesture={pinch}
-              sideSwipe={bodySwipe}
-              vaultPath={vault?.path}
-              notePath={displayedPath}
-              showLocation
-              headerInset={collapsibleHeader ? headerHeight : undefined}
-              onScroll={collapsibleHeader ? readingScroll : undefined}
-              onPullDown={pullDownCommands}
-              hideReadingMetadata={settings.hideReadingMetadata}
-              anchor={anchor ?? undefined}
-              onWikiLinkPress={openNoteLink}
-              onLinkPress={handleMarkdownLink}
-            />
-          )}
-        </View>
-      </GestureDetector>
-      {!focusMode && <PluginStatusBar />}
+      <View style={styles.editorContainer}>
+        {/* Editor / Preview / Board */}
+        <GestureDetector gesture={noteGestures}>
+          <View style={styles.editorContainer} pointerEvents={inkTarget ? 'none' : 'auto'}
+            importantForAccessibility={inkTarget ? 'no-hide-descendants' : 'auto'}>
+            {loadingNote ? null : !displayedPath ? (
+              <Text style={{ color: colors.textSecondary, padding: 20 }}>Open a note from the file panel.</Text>
+            ) : isBoard ? (
+              <BoardView content={content} onChange={setContent} />
+            ) : usesLiveEditor ? (
+              <LiveMarkdownEditor
+                key={displayedPath}
+                content={content}
+                vaultPath={vault?.path}
+                notePath={displayedPath}
+                anchor={anchor ?? undefined}
+                onChange={setContent}
+                fontSize={fontSize}
+                pinchGesture={pinch}
+                sideSwipe={bodySwipe}
+                onPullDown={pullDownCommands}
+                focusMode={focusMode}
+                onToggleFocusMode={() => setFocusMode((f) => !f)}
+                onLinkPress={handleLiveLink}
+                onWikiLinkPress={openNoteLink}
+                onToggleTask={handleLiveTask}
+                onWritingSelection={canWriteInk ? rememberWritingSelection : undefined}
+                onScrollSettled={eInkEnabled ? scheduleBooxRefresh : undefined}
+              />
+            ) : isEditing ? (
+              <MarkdownEditor
+                notePath={displayedPath}
+                content={content}
+                onChange={setContent}
+                fontSize={fontSize}
+                wordWrap={settings.wordWrap}
+                onWritingSelection={canWriteInk ? rememberWritingSelection : undefined}
+                pinchGesture={pinch}
+                sideSwipe={bodySwipe}
+                onPullDown={pullDownCommands}
+                lineSpacing={settings.lineHeight}
+                spellCheck={settings.spellCheck}
+                focusMode={focusMode}
+                onToggleFocusMode={() => setFocusMode((f) => !f)}
+              />
+            ) : (
+              <MarkdownPreview
+                content={content}
+                fontSize={fontSize}
+                pinchGesture={pinch}
+                sideSwipe={bodySwipe}
+                vaultPath={vault?.path}
+                notePath={displayedPath}
+                showLocation
+                headerInset={collapsibleHeader ? headerHeight : undefined}
+                onScroll={collapsibleHeader ? readingScroll : undefined}
+                onScrollSettled={eInkEnabled ? scheduleBooxRefresh : undefined}
+                onPullDown={pullDownCommands}
+                hideReadingMetadata={settings.hideReadingMetadata}
+                anchor={anchor ?? undefined}
+                onWikiLinkPress={openNoteLink}
+                onLinkPress={handleMarkdownLink}
+              />
+            )}
+          </View>
+        </GestureDetector>
+        {inkTarget && <HandwritingSheet
+          language={settings.handwritingLanguage}
+          useBooxPen={isBoox && settings.booxPen}
+          precedingText={inkTarget.selection ? inkTarget.content.slice(Math.max(0, inkTarget.selection.start - 20), inkTarget.selection.start) : ''}
+          replacesSelection={!!inkTarget.selection && inkTarget.selection.start !== inkTarget.selection.end}
+          onClose={closeHandwriting}
+          onInsert={applyHandwriting}
+        />}
+      </View>
+      {!focusMode && !inkTarget && <PluginStatusBar />}
 
       {/* Lint Modal */}
       <Modal
@@ -879,8 +993,9 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
         </KeyboardAvoidingView>
       </Modal>
       </View>
-      {vault && overlay === 'files' && (
-        <FileDrawer key={vault.id} vaultPath={vault.path} notePath={displayedPath || vault.path}
+      {vault && drawer.visible && (
+        <FileDrawer ref={overlay === 'files' ? drawerRef : undefined} open={overlay === 'files'} motion={drawer} tools={drawerTools}
+          key={vault.id} vaultPath={vault.path} notePath={displayedPath || vault.path}
           editIconPath={editIconPath} vaultName={vault.name} fileCommands={libraryCommands} startCreating={startCreating}
           onVaultChange={() => { if (!root) router.dismissTo('/'); }} onRefresh={refreshFiles}
           onPullToRefresh={syncVault} navigateIntoFolders={settings.fileDrawerBreadcrumbs} opening={settings.fileDrawerOpening} syncMessage={syncMessage}
@@ -892,7 +1007,7 @@ export function EditorScreen({ root = false, homePath }: { root?: boolean; homeP
           commands={commands} vaultPath={vault.path} onClose={closeOverlay} onFileSelect={openNote}
           draft={isDirty && currentFile ? { path: currentFile, text: content } : undefined} />
       )}
-      {overlay !== 'files' && !syncStatusVisible && <SyncToast message={syncMessage} />}
+      {!drawer.visible && !syncStatusVisible && <SyncToast message={syncMessage} />}
       {vault?.gitRemote && syncStatusVisible && (
         <SyncStatusSheet vaultPath={vault.path} busy={syncBusy} syncMessage={syncMessage} onSync={() => void syncVault()}
           onClose={closeSyncStatus} onSettings={openSyncSettings} />

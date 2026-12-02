@@ -25,8 +25,7 @@ import { fileDrawerScroll } from '@/lib/file-drawer-scroll';
 import { filePreviewKind } from '@/lib/file-preview';
 import { readFile, rename, deleteFile, deleteDir, trashFile } from '@/lib/file-system';
 
-const FILE_ROW_HEIGHT = 64;
-const TREE_ROW_HEIGHT = 48;
+const ROW_HEIGHT = 46;
 const SORT_OPTIONS: [FileDrawerSort, string][] = [
   ['name', 'Name A–Z'], ['name-desc', 'Name Z–A'], ['last-change', 'Last change'], ['manual', 'Manual'],
 ];
@@ -54,8 +53,8 @@ function NoteIcon({ path, symbol, color }: { path: string; symbol?: string; colo
   const kind = filePreviewKind(path);
   const resolved = symbol ?? (metadata?.path === path ? metadata.symbol : undefined);
   return <View style={[styles.fileIcon, { backgroundColor: resolved ? (color ?? ICON_COLORS[0]) + '38' : colors.bgTertiary }]}>
-    {resolved ? <Text numberOfLines={1} style={{ color: colors.textPrimary, fontSize: 19 }}>{resolved}</Text>
-      : <Ionicons name={kind ? PREVIEW_ICONS[kind] : 'document-text-outline'} size={20} color={colors.textSecondary} />}
+    {resolved ? <Text numberOfLines={1} style={{ color: colors.textPrimary, fontSize: 14 }}>{resolved}</Text>
+      : <Ionicons name={kind ? PREVIEW_ICONS[kind] : 'document-text-outline'} size={16} color={colors.textSecondary} />}
   </View>;
 }
 
@@ -138,7 +137,7 @@ export default function NotesList({
   const [showSortOptions, setShowSortOptions] = useState(false);
   const sortedFiles = files;
 
-  const rowHeight = indentation ? TREE_ROW_HEIGHT : FILE_ROW_HEIGHT;
+  const rowHeight = ROW_HEIGHT;
   const rowStride = rowHeight + (indentation ? 0 : 1);
   const selectedKey = selectedPath && vaultRelativePath(vaultPath, selectedPath);
   const { offset, index: initialIndex } = fileDrawerScroll(
@@ -237,7 +236,7 @@ export default function NotesList({
   const renderItem = useCallback(
     ({ item }: { item: FileEntry }) => {
       const depth = indentation?.get(item.path) ?? 0;
-      const treeStyle = indentation && { paddingLeft: 10 + Math.min(depth, 6) * 12, borderRadius: metrics.rowRadius, height: TREE_ROW_HEIGHT, paddingVertical: 4 };
+      const treeStyle = indentation && { paddingLeft: 10 + Math.min(depth, 6) * 12, borderRadius: metrics.rowRadius };
       const relativePath = vaultRelativePath(vaultPath, item.path).replace(/\/$/, '');
       const icon = fileIcons?.[relativePath];
       if (item.isDirectory) {
@@ -250,13 +249,13 @@ export default function NotesList({
             activeOpacity={0.6}
           >
             <View style={[styles.folderIcon, { backgroundColor: colors.blue + '15' }]}>
-              <Ionicons name={icon?.symbol ? 'folder-outline' : 'folder'} size={icon?.symbol ? 30 : 20} color={colors.blue} />
-              {!!icon?.symbol && <Text numberOfLines={1} style={{ position: 'absolute', top: 12, fontSize: 12, maxWidth: 20, color: colors.textPrimary }}>{icon.symbol}</Text>}
+              <Ionicons name={icon?.symbol ? 'folder-outline' : 'folder'} size={icon?.symbol ? 23 : 17} color={colors.blue} />
+              {!!icon?.symbol && <Text numberOfLines={1} style={{ position: 'absolute', top: 8, fontSize: 9, maxWidth: 15, color: colors.textPrimary }}>{icon.symbol}</Text>}
             </View>
             <Text style={[styles.itemName, { color: colors.textPrimary }]} numberOfLines={1}>
               {item.name}
             </Text>
-            <Ionicons name={expanded?.has(item.path.endsWith('/') ? item.path : item.path + '/') ? 'chevron-down' : 'chevron-forward'} size={16} color={colors.textMuted} />
+            <Ionicons name={expanded?.has(item.path.endsWith('/') ? item.path : item.path + '/') ? 'chevron-down' : 'chevron-forward'} size={14} color={colors.textMuted} />
           </TouchableOpacity>
         );
       }
@@ -432,44 +431,44 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   item: {
-    height: FILE_ROW_HEIGHT,
+    height: ROW_HEIGHT,
     borderLeftWidth: 3,
     borderLeftColor: 'transparent',
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    gap: 14,
+    paddingHorizontal: 12,
+    gap: 8,
   },
   folderIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 27,
+    height: 27,
+    borderRadius: 7,
     justifyContent: 'center',
     alignItems: 'center',
   },
   fileIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 27,
+    height: 27,
+    borderRadius: 7,
     justifyContent: 'center',
     alignItems: 'center',
   },
   itemName: {
     flex: 1,
-    fontSize: 16,
+    fontSize: 14,
     fontWeight: '500',
   },
   separator: {
     height: 1,
-    marginLeft: 70,
+    marginLeft: 50,
   },
   sortRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderBottomWidth: 1,
+    minHeight: 40,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   sortBtn: {
     flexDirection: 'row',

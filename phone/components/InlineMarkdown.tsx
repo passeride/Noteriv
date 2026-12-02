@@ -1,8 +1,6 @@
 import React, { useMemo } from 'react';
-import { Image, Platform, Text, View } from 'react-native';
+import { Image, Platform, Text, View, type GestureResponderEvent } from 'react-native';
 import { InlineNode, parseInline } from '@/lib/markdown';
-
-type LinkPressMode = 'press' | 'longPress';
 
 interface InlineMarkdownProps {
   text: string;
@@ -10,7 +8,6 @@ interface InlineMarkdownProps {
   colors: any;
   onLinkPress?: (url: string) => void;
   onWikiLinkPress?: (name: string) => void;
-  linkPressMode?: LinkPressMode;
   style?: any;
 }
 
@@ -20,19 +17,19 @@ function RenderInline({
   colors,
   onLinkPress,
   onWikiLinkPress,
-  linkPressMode = 'press',
 }: {
   nodes: InlineNode[];
   fontSize: number;
   colors: any;
   onLinkPress?: (url: string) => void;
   onWikiLinkPress?: (name: string) => void;
-  linkPressMode?: LinkPressMode;
 }) {
-  const linkPressProps =
-    linkPressMode === 'longPress'
-      ? (handler: () => void) => ({ onLongPress: handler })
-      : (handler: () => void) => ({ onPress: handler });
+  const open = (handler: ((value: string) => void) | undefined, value: string) =>
+    handler ? (event: GestureResponderEvent) => {
+      // The parent row activates the Markdown editor when its text is tapped.
+      event.stopPropagation();
+      handler(value);
+    } : undefined;
 
   return (
     <Text>
@@ -56,7 +53,6 @@ function RenderInline({
                   colors={colors}
                   onLinkPress={onLinkPress}
                   onWikiLinkPress={onWikiLinkPress}
-                  linkPressMode={linkPressMode}
                 />
               </Text>
             );
@@ -72,7 +68,6 @@ function RenderInline({
                   colors={colors}
                   onLinkPress={onLinkPress}
                   onWikiLinkPress={onWikiLinkPress}
-                  linkPressMode={linkPressMode}
                 />
               </Text>
             );
@@ -92,7 +87,6 @@ function RenderInline({
                   colors={colors}
                   onLinkPress={onLinkPress}
                   onWikiLinkPress={onWikiLinkPress}
-                  linkPressMode={linkPressMode}
                 />
               </Text>
             );
@@ -112,7 +106,6 @@ function RenderInline({
                   colors={colors}
                   onLinkPress={onLinkPress}
                   onWikiLinkPress={onWikiLinkPress}
-                  linkPressMode={linkPressMode}
                 />
               </Text>
             );
@@ -167,7 +160,8 @@ function RenderInline({
                   fontSize,
                   textDecorationLine: 'underline',
                 }}
-                {...linkPressProps(() => onLinkPress?.(node.url))}
+                accessibilityRole="link"
+                onPress={open(onLinkPress, node.url)}
               >
                 {node.text}
               </Text>
@@ -205,7 +199,8 @@ function RenderInline({
               <Text
                 key={idx}
                 style={{ color: colors.blue, fontSize }}
-                {...linkPressProps(() => onWikiLinkPress?.(node.name))}
+                accessibilityRole="link"
+                onPress={open(onWikiLinkPress, node.name)}
               >
                 {node.name}
               </Text>
@@ -276,7 +271,6 @@ export default function InlineMarkdown({
   colors,
   onLinkPress,
   onWikiLinkPress,
-  linkPressMode = 'press',
   style,
 }: InlineMarkdownProps) {
   const nodes = useMemo(() => parseInline(text), [text]);
@@ -288,7 +282,6 @@ export default function InlineMarkdown({
         colors={colors}
         onLinkPress={onLinkPress}
         onWikiLinkPress={onWikiLinkPress}
-        linkPressMode={linkPressMode}
       />
     </Text>
   );

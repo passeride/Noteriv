@@ -40,6 +40,8 @@ import {
 import Constants from 'expo-constants';
 import { usePluginEntries } from '@/components/MobilePluginHost';
 import type { FileDrawerOpening, LivePreviewReplacement } from '@/types';
+import { androidInk, isBoox } from '@/lib/android-ink';
+import { HANDWRITING_LANGUAGES, type HandwritingLanguage } from '@/lib/handwriting';
 
 const AUTO_SAVE_OPTIONS = [
   { label: 'Off', value: 0 },
@@ -62,7 +64,7 @@ export default function SettingsScreen() {
   const { colors, metrics } = useTheme();
   const { section } = useLocalSearchParams<{ section?: string }>();
   const categories = ['Appearance', 'Writing', 'Vault', 'Extensions', 'About'] as const;
-  const [category, setCategory] = useState<typeof categories[number]>(section === 'vault' ? 'Vault' : 'Appearance');
+  const [category, setCategory] = useState<typeof categories[number]>(section === 'vault' ? 'Vault' : section === 'writing' ? 'Writing' : 'Appearance');
   const router = useRouter();
   const pluginSettings = usePluginEntries().filter(entry => entry.kind === 'settings');
   const [homeFile, setHomeFile] = useState('');
@@ -647,6 +649,19 @@ export default function SettingsScreen() {
           updateSettings({ spellCheck: val })
         )}
       </View>
+      {androidInk && <>
+        {renderSectionHeader('Pen and e-ink', 'pencil-outline')}
+        <View style={[s.section, { backgroundColor: colors.bgSecondary, borderRadius: metrics.panelRadius }]}>
+          {renderPicker('Handwriting language', [...HANDWRITING_LANGUAGES], settings.handwritingLanguage,
+            value => void updateSettings({ handwritingLanguage: value as HandwritingLanguage }))}
+          {isBoox && <>
+            {renderToggle('Optimize note display for BOOX e-ink', settings.booxEink,
+              booxEink => void updateSettings({ booxEink }))}
+            {renderToggle('Use BOOX low-latency pen', settings.booxPen,
+              booxPen => void updateSettings({ booxPen }))}
+          </>}
+        </View>
+      </>}
       </>}
 
       {category === 'Vault' && vault && (

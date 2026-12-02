@@ -1,3 +1,5 @@
+import type { HandwritingLanguage } from '@/lib/handwriting';
+
 export interface Vault {
   id: string;
   name: string;
@@ -33,6 +35,9 @@ export type LivePreviewReplacement = 'off' | 'read' | 'both';
 export type FileDrawerOpening = 'top' | 'remember' | 'current';
 
 export interface AppSettings {
+  handwritingLanguage: HandwritingLanguage;
+  booxEink: boolean;
+  booxPen: boolean;
   autoSaveInterval: number;
   spellCheck: boolean;
   hideReadingMetadata?: boolean;

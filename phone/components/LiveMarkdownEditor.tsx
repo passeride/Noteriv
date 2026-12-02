@@ -1,3 +1,4 @@
+import { pluginEvents } from '@/lib/plugin-events';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
@@ -23,6 +24,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/context/ThemeContext';
 import InlineMarkdown from '@/components/InlineMarkdown';
 import GitHistoryBlock from '@/components/GitHistoryBlock';
+import MarkdownAttachmentImage from '@/components/MarkdownAttachmentImage';
+import { localMarkdownImage } from '@/lib/markdown-image';
+import { vaultFileUri, vaultRelativePath } from '@/lib/sync-state';
 import { useKeyboardInset } from '@/hooks/useKeyboardInset';
 import {
   findLineFromOffset,
@@ -52,6 +56,8 @@ interface LiveMarkdownEditorProps {
   onLinkPress?: (url: string) => void;
   onWikiLinkPress?: (name: string) => void;
   onToggleTask?: (line: number) => void;
+  onWritingSelection?: (range: SelectionRange | null) => void;
+  onScrollSettled?: () => void;
 }
 
 type AbsoluteSelection = SelectionRange;
@@ -352,6 +358,8 @@ export default function LiveMarkdownEditor({
   onLinkPress,
   onWikiLinkPress,
   onToggleTask,
+  onWritingSelection,
+  onScrollSettled,
 }: LiveMarkdownEditorProps) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -367,6 +375,7 @@ export default function LiveMarkdownEditor({
   const [activeSelection, setActiveSelection] = useState<AbsoluteSelection | null>(
     null
   );
+  useEffect(() => { onWritingSelection?.(activeSelection); }, [activeSelection, onWritingSelection]);
   const [editingText, setEditingText] = useState('');
   const [localSelection, setLocalSelection] = useState<SelectionRange>({
     start: 0,
@@ -433,6 +442,22 @@ export default function LiveMarkdownEditor({
     kind: 'enter';
   } | null>(null);
   const activeSegmentRef = useRef<LiveMarkdownSegment | null>(null);
+  useEffect(() => {
+    if (keyboard.visible) return;
+    // Once the keyboard closes, return the edited line to its rendered
+    // form so links in that line become tappable again.
+    pendingSelectionRef.current = null;
+    setActiveSelection(null);
+  }, [keyboard.visible]);
+  useEffect(() => {
+    if (!notePath || !onWritingSelection) return;
+    const subscription = pluginEvents.addListener('selection', ({ path, range }) => {
+      if (path !== notePath || !activeSegmentRef.current) return;
+      pendingSelectionRef.current = range;
+      setActiveSelection(range);
+    });
+    return () => subscription.remove();
+  }, [notePath, onWritingSelection]);
   const suppressNextNativeTextChangeRef = useRef(false);
   const shouldFocusInputRef = useRef(false);
   const baseContainerHeightRef = useRef(0);
@@ -1410,7 +1435,6 @@ export default function LiveMarkdownEditor({
               colors={colors}
               onLinkPress={onLinkPress}
               onWikiLinkPress={onWikiLinkPress}
-              linkPressMode="longPress"
               style={{
                 color: colors.textPrimary,
                 fontWeight: '700',
@@ -1434,7 +1458,6 @@ export default function LiveMarkdownEditor({
                 colors={colors}
                 onLinkPress={onLinkPress}
                 onWikiLinkPress={onWikiLinkPress}
-                linkPressMode="longPress"
                 style={{
                   color: colors.textSecondary,
                   lineHeight,
@@ -1471,7 +1494,6 @@ export default function LiveMarkdownEditor({
                   colors={colors}
                   onLinkPress={onLinkPress}
                   onWikiLinkPress={onWikiLinkPress}
-                  linkPressMode="longPress"
                   style={{
                     color: info.checked ? colors.textMuted : colors.textPrimary,
                     lineHeight,
@@ -1497,7 +1519,6 @@ export default function LiveMarkdownEditor({
                   colors={colors}
                   onLinkPress={onLinkPress}
                   onWikiLinkPress={onWikiLinkPress}
-                  linkPressMode="longPress"
                   style={{ color: colors.textPrimary, lineHeight }}
                 />
               </View>
@@ -1511,7 +1532,12 @@ export default function LiveMarkdownEditor({
             />
           );
         case 'paragraph':
-        default:
+        default: {
+          const image = vaultPath && localMarkdownImage(segment.rawText, notePath ? vaultRelativePath(vaultPath, notePath) : '');
+          if (vaultPath && image) {
+            const uri = vaultFileUri(vaultPath, image.path);
+            return <MarkdownAttachmentImage key={uri} uri={uri} alt={image.alt} width={image.width} height={image.height} />;
+          }
           return (
             <InlineMarkdown
               text={segment.rawText}
@@ -1519,10 +1545,10 @@ export default function LiveMarkdownEditor({
               colors={colors}
               onLinkPress={onLinkPress}
               onWikiLinkPress={onWikiLinkPress}
-              linkPressMode="longPress"
               style={{ color: colors.textPrimary, lineHeight }}
             />
           );
+        }
       }
     },
     [
@@ -1591,6 +1617,8 @@ export default function LiveMarkdownEditor({
           keyboardShouldPersistTaps="always"
           showsVerticalScrollIndicator
           onScroll={handleListScroll}
+          onScrollEndDrag={onScrollSettled}
+          onMomentumScrollEnd={onScrollSettled}
           onScrollToIndexFailed={handleAnchorScrollFailure}
           scrollEventThrottle={16}
         />

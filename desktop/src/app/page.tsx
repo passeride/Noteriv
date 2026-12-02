@@ -64,6 +64,7 @@ import FlashcardReview from "@/components/FlashcardReview";
 import CollabPanel from "@/components/CollabPanel";
 import TrashPanel from "@/components/TrashPanel";
 import NoteHistory from "@/components/NoteHistory";
+import GitRecovery from "@/components/GitRecovery";
 import TimeScrubber from "@/components/TimeScrubber";
 import LintPanel from "@/components/LintPanel";
 import ConfirmDialogHost, { confirmDialog } from "@/components/ConfirmDialog";
@@ -134,7 +135,10 @@ import {
 import { getRandomNote } from "@/lib/random-note";
 import { exportToPDF } from "@/lib/pdf-export";
 import { saveSnapshot } from "@/lib/file-recovery";
-import { PluginManager, type PluginInstance, type PluginCommand, type StatusBarItem, type SidebarPanel, type SettingsTab } from "@/lib/plugin-api";
+import {
+  PluginManager, COMMUNITY_SOURCE, fetchPluginCatalogs, findCatalogUpdates, loadPluginSources,
+  type CatalogPlugin, type PluginCatalogs, type PluginInstance, type PluginCommand, type StatusBarItem, type SidebarPanel, type SettingsTab,
+} from "@/lib/plugin-api";
 import PluginSidebarPanel, { PluginPanelIcon } from "@/components/PluginSidebarPanel";
 import { BUILT_IN_THEMES, applyTheme, loadCustomThemes } from "@/lib/theme-utils";
 import { loadSnippets, refreshSnippets, type CSSSnippet } from "@/lib/css-snippets";
@@ -302,6 +306,9 @@ function Home() {
 
   // Modals / overlays
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"general" | "sync">("general");
+  const [switchingBranch, setSwitchingBranch] = useState(false);
+  const branchSwitchRef = useRef(false);
   const [workspaceTools, setWorkspaceTools] = useState(false);
   const [launcher, setLauncher] = useState<"files" | "commands" | null>(null);
   const [showVaultSearch, setShowVaultSearch] = useState(false);
@@ -349,8 +356,8 @@ function Home() {
 
   // Ecosystem
   const [showPluginManager, setShowPluginManager] = useState(false);
-  const [pluginManagerTab, setPluginManagerTab] = useState<"installed" | "community">("installed");
-  const openPlugins = useCallback((tab: "installed" | "community" = "installed") => {
+  const [pluginManagerTab, setPluginManagerTab] = useState<"installed" | "community">("community");
+  const openPlugins = useCallback((tab: "installed" | "community" = "community") => {
     setPluginManagerTab(tab);
     setShowPluginManager(true);
   }, []);
@@ -365,6 +372,7 @@ function Home() {
   const [showTrash, setShowTrash] = useState(false);
   const [pinnedTabs, setPinnedTabs] = useState<Set<string>>(new Set());
   const [showNoteHistory, setShowNoteHistory] = useState(false);
+  const [showGitRecovery, setShowGitRecovery] = useState(false);
   const [showTimeScrubber, setShowTimeScrubber] = useState(false);
   const [showLintPanel, setShowLintPanel] = useState(false);
   const [showVaultInsights, setShowVaultInsights] = useState(false);
@@ -792,6 +800,34 @@ function Home() {
 
   const pluginVaultPath = activeVault?.path;
   const pluginLifecycle = useRef(Promise.resolve());
+  const [startupCatalog, setStartupCatalog] = useState<{ path: string; catalog: PluginCatalogs }>();
+  const [dismissedUpdatePath, setDismissedUpdatePath] = useState<string>();
+  const [catalogOperation, setCatalogOperation] = useState<{ path: string; id: string }>();
+  const installingId = catalogOperation?.path === pluginVaultPath ? catalogOperation?.id ?? null : null;
+  const extensionUpdates = useMemo(() => startupCatalog?.path === pluginVaultPath && startupCatalog
+    ? [...findCatalogUpdates(pluginInstances.map(plugin => plugin.manifest), startupCatalog.catalog).values()] : [],
+  [startupCatalog, pluginVaultPath, pluginInstances]);
+  const nextExtensionUpdate = extensionUpdates[0];
+
+  const installCatalogEntry = useCallback((entry: CatalogPlugin, update: boolean) => {
+    if (!pluginVaultPath || installingId) return Promise.reject(new Error("Another plugin operation is in progress."));
+    const operation = { path: pluginVaultPath, id: entry.id };
+    setCatalogOperation(operation);
+    const task = pluginLifecycle.current.then(async () => {
+      const manager = pluginManagerRef.current;
+      if (manager?.vaultPath !== pluginVaultPath) throw new Error("The plugin vault is no longer active.");
+      await manager.installFromCatalog(entry, update);
+      if (pluginManagerRef.current === manager) setPluginInstances(manager.getPlugins());
+    });
+    pluginLifecycle.current = task.catch(() => {});
+    return task.finally(() => setCatalogOperation(previous => previous === operation ? undefined : previous));
+  }, [pluginVaultPath, installingId]);
+
+  const applyExtensionUpdate = (entry: CatalogPlugin) =>
+    installCatalogEntry(entry, true)
+      .then(() => showStatusNote(`Updated ${entry.name} to v${entry.version}`))
+      .catch(error => showStatusNote(error instanceof Error ? error.message : String(error)));
+
   const emitPluginFile = useCallback((event: 'file-open' | 'file-save' | 'file-create' | 'file-delete', path: string) => {
     pluginManagerRef.current?.emitFile(event, path);
   }, []);
@@ -842,6 +878,17 @@ function Home() {
     };
     pm.setUIChangeHandler(refresh);
     pm.setNoticeHandler((message, duration = 4000) => { if (current) showStatusNote(message, duration); });
+    const abort = new AbortController();
+    const updateTimer = setTimeout(() => {
+      void (async () => {
+        const installed = await pm.getInstalledPlugins();
+        if (!current || !installed.length) return;
+        const sources = await loadPluginSources(pluginVaultPath);
+        if (!current) return;
+        const catalog = await fetchPluginCatalogs([COMMUNITY_SOURCE, ...sources], abort.signal);
+        if (current) setStartupCatalog({ path: pluginVaultPath, catalog });
+      })().catch(() => {});
+    }, 1200);
     pluginLifecycle.current = pluginLifecycle.current.then(async () => {
       if (!current) return;
       pluginManagerRef.current = pm;
@@ -855,6 +902,8 @@ function Home() {
     }).catch(() => {});
     return () => {
       current = false;
+      clearTimeout(updateTimer);
+      abort.abort();
       if (pluginManagerRef.current === pm) pluginManagerRef.current = null;
       setPluginUI({ commands: [], statusBarItems: [], sidebarPanels: [], settingsTabs: [] });
       setPluginInstances([]);
@@ -992,7 +1041,7 @@ function Home() {
   const performSync = useCallback(async (message?: string) => {
     if (!window.electronAPI || !activeVault || showKnowledgeIngest) return;
     // A slow or unreachable remote can take a minute to fail; don't stack syncs.
-    if (syncInFlightRef.current) return;
+    if (syncInFlightRef.current || branchSwitchRef.current) return;
     syncInFlightRef.current = true;
     setSyncStatus("syncing");
     try {
@@ -1132,6 +1181,41 @@ function Home() {
     }
     return true;
   }, [tabs, emitPluginFile]);
+
+  const handleSwitchGitBranch = useCallback(async (branch: string) => {
+    if (!activeVault || !window.electronAPI) throw new Error("Open a Git vault first.");
+    if (syncInFlightRef.current || branchSwitchRef.current) throw new Error("Wait for the current sync to finish.");
+    const api = window.electronAPI;
+    const before = tabsRef.current;
+    if (before.some((tab) => !tab.kind && isTabDirty(tab))) {
+      throw new Error("Save your open notes before switching branches.");
+    }
+    branchSwitchRef.current = true;
+    setSwitchingBranch(true);
+    try {
+      const previous = await api.gitStatus(activeVault.path);
+      const status = await api.gitNative<GitStatus>({ action: "switchBranch", dir: activeVault.path, branch }, activeVault.id);
+      if (previous.branch !== status.branch) {
+        // Close tabs for attachments, which keep branch-specific state in
+        // their viewers. Reload notes so the editor never saves stale text.
+        setTabs([]);
+        setActiveTab(null);
+        setSplitTab(null);
+        setSidebarRefresh(value => value + 1);
+        setVaultFilesTick(value => value + 1);
+        const restored = await readTabs(before.filter(tab => !tab.kind).map(tab => tab.filePath)).catch(() => []);
+        setTabs(restored);
+        setActiveTab(restored.some(tab => tab.filePath === activeTab) ? activeTab : restored[0]?.filePath ?? null);
+      }
+      setGitChanges(status.changes);
+      setLastSyncTime(null);
+      setSyncStatus("idle");
+      setSyncError(null);
+    } finally {
+      branchSwitchRef.current = false;
+      setSwitchingBranch(false);
+    }
+  }, [activeVault, activeTab, readTabs]);
 
   const handleSetupComplete = useCallback(async (vault: Vault) => {
     setActiveVault(vault);
@@ -2770,6 +2854,7 @@ function Home() {
       insertTaskList: () => { if (view) editorInsertTaskList(view); },
       insertTable: () => { if (view) editorInsertTable(view); },
       gitSync: handleGitSync,
+      gitSyncBranch: () => { setSettingsSection("sync"); setShowSettings(true); },
       dailyNote: handleDailyNote,
       toggleWorkspaceTools: () => setWorkspaceTools(value => !value),
       noteDetails: () => { if (currentTab && !currentTab.kind) setNoteDetails(section => section ? null : "outline"); },
@@ -2822,6 +2907,7 @@ function Home() {
         if (pdfFile) { /* export handled inside PDFViewer */ }
       },
       openTrash: () => setShowTrash(true),
+      recoverDeletedFiles: () => setShowGitRecovery(true),
       togglePinTab: () => { if (activeTab) handleTogglePin(activeTab); },
       editFileDecoration: () => { if (activeTab) editDecoration(activeTab); },
       toggleNativeMenu: () => { if (platform === "win32") void handleSettingsChange({ ...settingsRef.current, hideNativeMenu: !settingsRef.current.hideNativeMenu }); },
@@ -3164,6 +3250,8 @@ function Home() {
           <Sidebar
             decorationFor={decorationFor}
             onEditDecoration={editDecoration}
+            onRecoverDeleted={() => setShowGitRecovery(true)}
+            onFileHistory={(path) => { void openFile(path).then(() => setShowNoteHistory(true)); }}
             vault={activeVault}
             currentFile={activeTab}
             onFileSelect={openFile}
@@ -3513,7 +3601,10 @@ function Home() {
       {/* Settings */}
       {showSettings && (
         <SettingsModal
-            onBeforeGitOperation={saveWorkspace}
+          onBeforeGitOperation={saveWorkspace}
+          onSwitchGitBranch={handleSwitchGitBranch}
+          initialSection={settingsSection}
+          switchingBranch={switchingBranch}
           settings={settings}
           hotkeys={hotkeys}
           platform={platform}
@@ -3525,7 +3616,12 @@ function Home() {
           onOpenPlugins={() => { setShowSettings(false); openPlugins(); }}
           onOpenSnippets={() => { setShowSettings(false); setShowCSSSnippets(true); }}
           pluginTabs={pluginUI.settingsTabs}
-          onClose={() => setShowSettings(false)}
+          onClose={() => {
+            if (!branchSwitchRef.current) {
+              setShowSettings(false);
+              setSettingsSection("general");
+            }
+          }}
         />
       )}
 
@@ -3586,8 +3682,10 @@ function Home() {
         <CommandPalette
           hotkeys={hotkeys.filter(({ action }) => {
             if (action === "editFileDecoration") return !!activeVaultPath && !!activeTab && !!decorationKey(activeVaultPath, activeTab);
+            if (action === "gitSyncBranch") return Boolean(activeVault?.gitRemote);
             if (action === "toggleNativeMenu") return platform === "win32";
             if (action === "noteHistory") return !!currentTab && !!activeVault;
+            if (action === "recoverDeletedFiles") return !!activeVault;
             if (action.startsWith("sortFiles")) return !!activeVault;
             if (action === "increaseNoteFontSize" || action === "decreaseNoteFontSize") return hasMarkdownNote;
             if (action === "toggleWordWrap") return hasMarkdownNote && viewMode !== "view";
@@ -3595,7 +3693,13 @@ function Home() {
           })}
           platform={platform}
           recentActions={recentCommands}
-          pluginCommands={pluginUI.commands}
+          pluginCommands={[
+            ...pluginUI.commands,
+            ...(!installingId ? extensionUpdates.map(entry => ({
+              id: "noteriv-update:" + entry.id, name: "Update extension · " + entry.name,
+              callback: () => applyExtensionUpdate(entry),
+            })) : []),
+          ]}
           onExecute={handleCommandExecute}
           onRunPluginCommand={runPluginCommand}
           onRecent={handleRecentCommand}
@@ -3704,6 +3808,20 @@ function Home() {
           onClose={() => setDecorationTarget(undefined)} />
       )}
 
+      {nextExtensionUpdate && dismissedUpdatePath !== pluginVaultPath && !showPluginManager && (
+        <div className="plugin-update-notice">
+          <span role="status">{nextExtensionUpdate.name} v{nextExtensionUpdate.version} available
+            {extensionUpdates.length > 1 && ` · ${extensionUpdates.length - 1} more`}
+          </span>
+          <button className="pm-community-install-btn" disabled={installingId !== null}
+            onClick={() => void applyExtensionUpdate(nextExtensionUpdate)}>
+            {installingId === nextExtensionUpdate.id ? "Updating…" : "Update"}
+          </button>
+          <button className="pm-close-btn" aria-label="Dismiss extension updates"
+            onClick={() => setDismissedUpdatePath(pluginVaultPath)}>×</button>
+        </div>
+      )}
+
       {/* Plugin manager */}
       {showPluginManager && activeVault && (
         <PluginManagerModal
@@ -3711,6 +3829,8 @@ function Home() {
           initialTab={pluginManagerTab}
           vaultPath={activeVault.path}
           plugins={pluginInstances}
+          installingId={installingId}
+          onInstallCatalog={installCatalogEntry}
           onTogglePlugin={async (id, enabled) => {
             const pm = pluginManagerRef.current;
             if (pm) {
@@ -3758,6 +3878,7 @@ function Home() {
       {/* Calendar View */}
       {showCalendarView && activeVault && (
         <CalendarView
+          key={activeVault.path}
           vaultPath={activeVault.path}
           onFileSelect={(f) => { openFile(f); setShowCalendarView(false); }}
           onCreateDailyNote={(date) => { handleCreateDailyNote(date); setShowCalendarView(false); }}
@@ -3809,8 +3930,14 @@ function Home() {
         <TrashPanel
           vaultPath={activeVault.path}
           onClose={() => setShowTrash(false)}
+          onGitRecovery={() => { setShowTrash(false); setShowGitRecovery(true); }}
           onRestored={() => setSidebarRefresh((k) => k + 1)}
         />
+      )}
+
+      {showGitRecovery && activeVault && (
+        <GitRecovery key={activeVault.id} vaultPath={activeVault.path}
+          onClose={() => setShowGitRecovery(false)} onRestored={() => setSidebarRefresh((k) => k + 1)} />
       )}
 
       {/* Note History */}

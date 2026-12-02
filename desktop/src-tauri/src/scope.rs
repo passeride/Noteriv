@@ -177,7 +177,7 @@ fn is_comparable(path: &Path) -> bool {
 
 /// True when a resolved path lies in the application's own data directory,
 /// where the credential store is.
-fn in_user_data_dir(target: &Path) -> bool {
+pub(crate) fn in_user_data_dir(target: &Path) -> bool {
     dunce::canonicalize(paths::user_data_dir())
         .map(|data_dir| target.starts_with(&data_dir))
         .unwrap_or(false)
@@ -214,7 +214,7 @@ fn vault_roots() -> Vec<PathBuf> {
 /// at `/elsewhere`, `<vault>/link/../secret` names `/secret`, not
 /// `<vault>/secret`. Components that do not exist cannot be symlinks, so
 /// stepping up from them textually is sound.
-fn resolve(path: &Path) -> PathBuf {
+pub(crate) fn resolve(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
 
     for component in path.components() {

@@ -123,10 +123,38 @@ On macOS, install the Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim`,
 XCFramework used by the local module. Native build outputs are ignored by Git.
 Expo Go can still open local notes, but cannot execute the native Git module.
 
-`.github/workflows/git-sync.yml` runs core tests, OAuth tests, desktop checks,
-Android native/APK builds, and an unsigned iOS simulator build. Android debug APKs
-are uploaded as workflow artifacts. Platform builds and real GitHub authentication
-must be checked before treating this as a release.
+**Build & Release** (`.github/workflows/release.yml`) runs the Rust and OAuth
+tests alongside desktop installer builds and the unsigned iOS simulator build.
+Branch and pull request runs upload an installable ARM64 Android test APK with
+the JavaScript bundle and native libraries. Tagged releases use the EAS APK job
+when Expo credentials are configured.
+
+## First sync on mobile and large vaults
+
+For a new local Git branch with no local commits or files to commit, the first
+GitHub sync over HTTPS downloads the current revision of the selected branch.
+Open and edit the files while the vault still shows that history is pending.
+**Download history** (or the next sync) fetches the rest of that branch before
+uploading local commits. If history download is interrupted, the files already
+checked out are still usable. An existing vault with local commits goes through
+the regular merge path. Older revisions and file recovery can only use history
+that has already downloaded.
+
+The app reports Git objects and transfer bytes during download, and file counts
+while applying the checkout. Manual sync keeps the display awake while Noteriv
+is in the foreground. Switching apps or manually locking the phone is subject to
+the operating system's app suspension rules. A later sync can continue from the
+last completed phase. Git can retry a dropped fetch, but a partially downloaded
+pack is not an independently resumable file.
+
+Large attachments still present in the current revision are part of the first
+Git fetch. [Git LFS](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-git-large-file-storage)
+puts binary content behind pointers. Noteriv's native Git adapter does not yet
+hydrate those pointers or upload LFS objects. Supporting LFS would need verified
+per-object downloads and uploads using the server's LFS API, a local cache, and
+explicit handling of attachments that are unavailable offline. Existing Git
+history needs a separate migration if its older binary versions are also to move
+to LFS.
 
 ## Reuse and attribution
 
@@ -142,3 +170,9 @@ larger web/product refactor:
 
 The source fork and upstream are MIT licensed. The shared Rust engine and native
 bridges here are new code.
+
+## File history and deleted-file recovery
+
+On desktop, right-click a file in the file navigator to open **Git file history**. On mobile, open a note and choose **Git file history** in its menu or command palette; select a commit to read that version. Historical paths are followed across detected renames. Binary files have commit history but no text preview.
+
+**Recover deleted files (Git)** is available from the desktop navigator and Trash, and on mobile from Trash or the file-panel actions / command palette. The list scans the current local branch's first-parent history (up to 5,000 commits and 1,000 results), including tracked files missing from the working tree. It uses the parent of the deletion commit, not the deletion commit itself. It ignores detected renames, existing files, hidden metadata, symlinks and blobs over 64 MiB. Recovery writes exact bytes at the original path, refuses overwrite and pending merges, and leaves the index and HEAD unchanged. Sync or commit explicitly afterwards. Files never committed to Git cannot be recovered here; other branches and remote-only history are not scanned.

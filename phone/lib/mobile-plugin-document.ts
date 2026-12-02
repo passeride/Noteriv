@@ -18,11 +18,11 @@ export function mobilePluginDocument(code: string, block?: PluginBlock): string 
       let nextRequest = 0, snapshot = null, invocation = null, cleanup, started = false;
       let editScheduled = false, stopped = false;
 
-      function request(operation, path = '', content) {
+      function request(operation, path = '', content, details = {}) {
         return new Promise((resolve, reject) => {
           const id = ++nextRequest;
           requests.set(id, { resolve, reject });
-          send({ type: 'vault', operation, path, content, request: id });
+          send({ type: 'vault', operation, path, content, request: id, ...details });
         });
       }
       function register(kind, item, name, callback) {
@@ -83,7 +83,12 @@ export function mobilePluginDocument(code: string, block?: PluginBlock): string 
         assets: {
           readText: name => request('readAsset', name),
         },
+        ocr: {
+          readHandwriting: (image, project, apiKey, language) =>
+            request('readHandwriting', '', image, { project, apiKey, language }),
+        },
         vault: {
+          createBinary: (path, content) => request('createBinary', path, content),
           gitHistory: folder => request('gitHistory', folder),
           read: path => request('read', path), write: (path, text) => request('write', path, text),
           async readBinary(path) {
@@ -178,6 +183,9 @@ export function mobilePluginDocument(code: string, block?: PluginBlock): string 
             await close();
           } else if (data.type === 'view') {
             await close();
+            for (const [name, value] of Object.entries(data.theme ?? {})) {
+              document.documentElement.style.setProperty(name, value);
+            }
             cleanup = await views.get(data.id)?.(main);
           } else if (data.type === 'event') {
             emit(data.name, ...data.args);

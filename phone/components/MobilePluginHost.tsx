@@ -13,6 +13,7 @@ import { mobilePluginDocument, type PluginBlock } from '@/lib/mobile-plugin-docu
 import { pluginShortcut } from '@/lib/plugin-shortcuts';
 import { native, nativeDir, withEditor } from '@/lib/provider-sync';
 import { getPathActivity } from '@/lib/git-history';
+import { MAX_IMAGE_BASE64, readHandwriting } from '../../packages/document-ocr/vision';
 import { vaultFileUri, vaultRelativePath } from '@/lib/sync-state';
 
 type Kind = 'command' | 'panel' | 'settings' | 'status';
@@ -206,7 +207,11 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
           setPanel(item.name);
           const base = snapshot();
           eventSnapshot.current = base;
-          send({ type: 'view', id: item.id, snapshot: base });
+          send({ type: 'view', id: item.id, snapshot: base, theme: {
+            '--bg-primary': colors.bgPrimary, '--bg-secondary': colors.bgSecondary,
+            '--text-primary': colors.textPrimary, '--text-muted': colors.textMuted,
+            '--border': colors.border, '--accent': colors.accent,
+          } });
           return;
         }
         if (pending.current) return;
@@ -284,8 +289,18 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
         break;
       case 'vault': {
         if (typeof message.request !== 'number' || typeof message.path !== 'string' ||
-          !['read', 'readBinary', 'write', 'list', 'exists', 'delete', 'readAsset', 'gitHistory'].includes(message.operation)) break;
+          !['read', 'readBinary', 'createBinary', 'write', 'list', 'exists', 'delete', 'readAsset', 'gitHistory', 'readHandwriting'].includes(message.operation)) break;
         const { operation, path, request } = message;
+        if (operation === 'readHandwriting') {
+          if (block || !canAccessVault()) break;
+          try {
+            const value = await readHandwriting(message.content, message.project, message.apiKey, message.language);
+            if (canAccessVault()) send({ type: 'response', request, value });
+          } catch (error) {
+            if (canAccessVault()) send({ type: 'response', request, error: error instanceof Error ? error.message : 'OCR failed.' });
+          }
+          break;
+        }
         if (operation === 'readAsset') {
           try {
             const value = await native<string | null>({
@@ -316,6 +331,9 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
           if (operation === 'write' && (typeof message.content !== 'string' || message.content.length > 2_000_000)) {
             throw new Error('A text file of up to two megabytes is required.');
           }
+          if (operation === 'createBinary' && (typeof message.content !== 'string' || message.content.length > MAX_IMAGE_BASE64)) {
+            throw new Error('Invalid plugin attachment size.');
+          }
           const call = <T,>(op: string) => native<T>({
             action: 'pluginVault', dir: nativeDir(vaultPath), operation: op, path, content: message.content,
           });
@@ -326,7 +344,7 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
             }
             return saveFile();
           }
-          if (operation !== 'write' && operation !== 'delete') return call(operation);
+          if (operation !== 'write' && operation !== 'createBinary' && operation !== 'delete') return call(operation);
           const result = await withEditor(async () => {
             if (latest.current.vault?.path !== vaultPath) throw new Error('The active vault changed.');
             const existed = operation === 'write' && await call<boolean>('exists');

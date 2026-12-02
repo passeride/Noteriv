@@ -24,6 +24,7 @@ interface MarkdownEditorProps {
   notePath: string;
   content: string;
   onChange: (text: string) => void;
+  onWritingSelection?: (range: Selection) => void;
   fontSize: number;
   wordWrap: boolean;
   pinchGesture: PinchGesture;
@@ -156,7 +157,7 @@ function lineColumns(line: string): number {
   return line.length + tabs * 7 + wide;
 }
 
-export default function MarkdownEditor({ notePath, content, onChange, fontSize, wordWrap, pinchGesture, sideSwipe, onPullDown, lineSpacing = 1.6, spellCheck = true, focusMode, onToggleFocusMode }: MarkdownEditorProps) {
+export default function MarkdownEditor({ notePath, content, onChange, fontSize, wordWrap, pinchGesture, sideSwipe, onPullDown, lineSpacing = 1.6, spellCheck = true, focusMode, onToggleFocusMode, onWritingSelection }: MarkdownEditorProps) {
   const { colors, metrics } = useTheme();
   const { width: windowWidth, fontScale } = useWindowDimensions();
   const inputRef = useRef<TextInputInstance>(null);
@@ -190,6 +191,7 @@ export default function MarkdownEditor({ notePath, content, onChange, fontSize, 
     (e: TextInputSelectionChangeEvent) => {
       const range = e.nativeEvent.selection;
       setPluginSelection(notePath, range);
+      onWritingSelection?.(range);
       setSelection(range);
       if (wordWrap || range.start !== range.end || inputWidth <= viewportWidth) return;
 
@@ -204,17 +206,18 @@ export default function MarkdownEditor({ notePath, content, onChange, fontSize, 
         scrollRef.current?.scrollTo({ x, animated: false });
       }
     },
-    [content, fontScale, fontSize, inputWidth, metrics.contentPadding, notePath, viewportWidth, wordWrap]
+    [content, fontScale, fontSize, inputWidth, metrics.contentPadding, notePath, onWritingSelection, viewportWidth, wordWrap]
   );
 
   useEffect(() => {
     const listener = pluginEvents.addListener('selection', ({ path, range }) => {
       if (path !== notePath) return;
       setSelection(range);
+      onWritingSelection?.(range);
       requestAnimationFrame(() => inputRef.current?.setNativeProps({ selection: range }));
     });
     return () => listener.remove();
-  }, [notePath]);
+  }, [notePath, onWritingSelection]);
 
   const handleToolbarPress = useCallback(
     (action: ToolbarAction['action']) => {
@@ -223,10 +226,11 @@ export default function MarkdownEditor({ notePath, content, onChange, fontSize, 
       setTimeout(() => {
         inputRef.current?.setNativeProps({ selection: result.selection });
         setPluginSelection(notePath, result.selection);
+        onWritingSelection?.(result.selection);
         setSelection(result.selection);
       }, 10);
     },
-    [content, notePath, selection, onChange]
+    [content, notePath, onChange, onWritingSelection, selection]
   );
 
   return (

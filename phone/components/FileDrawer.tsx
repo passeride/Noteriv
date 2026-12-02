@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, Alert, Animated, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, Image, type ScrollViewInstance } from 'react-native';
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View, Image, type ScrollViewInstance } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Paths } from 'expo-file-system';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import type { FileDrawerMotion } from '@/components/useFileDrawerMotion';
+import type { FileDrawerTool } from '@/lib/use-file-panel-actions';
 import { useTheme } from '@/context/ThemeContext';
 import { useApp } from '@/context/AppContext';
 import { readDecorations } from '@/lib/file-decoration';
@@ -31,7 +33,13 @@ function existingFolder(root: string, path: string) {
   return path;
 }
 
+export type FileDrawerHandle = { back: () => void };
+
 interface FileDrawerProps {
+  ref?: React.Ref<FileDrawerHandle>;
+  open: boolean;
+  motion: FileDrawerMotion;
+  tools: FileDrawerTool[];
   vaultPath: string;
   vaultName: string;
   notePath: string;
@@ -50,11 +58,10 @@ interface FileDrawerProps {
 
 export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPath, fileCommands, onVaultChange,
   onRefresh, onPullToRefresh, navigateIntoFolders, opening, syncMessage, onClose, onOpenNote,
-  startCreating = false }: FileDrawerProps) {
+  startCreating = false, ref, open, motion, tools }: FileDrawerProps) {
   const gitActivity = useGitSyncActivity();
   const { colors, metrics } = useTheme();
   const { workspace, updateWorkspace, files } = useApp();
-  const { width } = useWindowDimensions();
   const root = directoryUri(vaultPath);
   const saved = workspace.fileDrawerPosition;
   const remembered = opening === 'remember' && saved?.breadcrumbs === navigateIntoFolders &&
@@ -98,17 +105,11 @@ export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPat
   }, [folder, navigateIntoFolders]);
   const [mode, setMode] = useState<'files' | 'vaults' | 'actions'>('files');
   const [creating, setCreating] = useState(startCreating);
-  const drawerWidth = Math.min(metrics.drawerWidth, width * 0.75);
-  const offset = useRef(new Animated.Value(-drawerWidth)).current;
-  useEffect(() => {
-    let active = true;
-    void AccessibilityInfo.isReduceMotionEnabled().then(reduced => {
-      if (!active) return;
-      if (reduced) offset.setValue(0);
-      else Animated.timing(offset, { toValue: 0, duration: 170, useNativeDriver: true }).start();
-    }).catch(() => { if (active) offset.setValue(0); });
-    return () => { active = false; offset.stopAnimation(); };
-  }, [drawerWidth, offset]);
+  const { width: drawerWidth, progress } = motion;
+  const slide = useAnimatedStyle(() => ({
+    transform: [{ translateX: (progress.value - 1) * drawerWidth }],
+  }));
+  const shade = useAnimatedStyle(() => ({ opacity: progress.value }));
 
   const folders = useMemo(() => {
     const result = new Map<string, FileEntry[]>();
@@ -237,94 +238,106 @@ export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPat
     else dismiss();
   };
 
+  useImperativeHandle(ref, () => ({ back: close }));
+  const actions = fileCommands.filter(command => !tools.some(tool => tool === command));
+  const run = (item: EditorCommand) => {
+    dismiss();
+    requestAnimationFrame(item.run);
+  };
+  const toolbarButton = (label: string, icon: FileDrawerTool['icon'], onPress: () => void, selected?: boolean) => (
+    <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
+      accessibilityState={selected === undefined ? undefined : { selected }} onPress={onPress}
+      style={[styles.iconButton, selected && { backgroundColor: colors.accent + '22', borderRadius: metrics.controlRadius }]}>
+      <Ionicons name={icon} size={19} color={selected ? colors.accent : colors.textSecondary} />
+    </Pressable>
+  );
+
   return (
-    <Modal transparent animationType="none" onRequestClose={close}>
-      <SafeAreaView style={styles.stage}>
-        <Pressable accessibilityLabel="Close file drawer" style={StyleSheet.absoluteFill} onPress={close} />
-        <Animated.View accessibilityViewIsModal style={[styles.drawer, {
-          width: drawerWidth, backgroundColor: colors.bgSecondary, borderColor: colors.border,
-          borderTopRightRadius: metrics.panelRadius, borderBottomRightRadius: metrics.panelRadius, transform: [{ translateX: offset }],
-        }]}>
-          <View style={[styles.header, { minHeight: metrics.toolbarHeight }]}>
-            <Text accessibilityRole="header" style={[styles.title, { color: colors.textPrimary }]}>Files</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={mode === 'files' ? 'Close files' : 'Back to files'}
-              style={styles.iconButton} onPress={close}>
-              <Ionicons name={mode === 'files' ? 'close' : 'chevron-back'} size={22} color={colors.textPrimary} />
-            </Pressable>
-          </View>
-          <View style={styles.controls}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Switch vault" accessibilityState={{ expanded: mode === 'vaults' }}
+    <View style={styles.stage} pointerEvents={open ? 'auto' : 'none'} accessibilityElementsHidden={!open}
+      importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.scrim, shade]} />
+      <Pressable accessibilityLabel="Close file drawer" style={StyleSheet.absoluteFill} onPress={close} />
+      <Animated.View accessibilityViewIsModal={open} style={[styles.drawer, {
+        width: drawerWidth, backgroundColor: colors.bgSecondary, borderColor: colors.border,
+        borderTopRightRadius: metrics.panelRadius, borderBottomRightRadius: metrics.panelRadius,
+      }, slide]}>
+        <View style={[styles.toolbar, { borderBottomColor: colors.border }]}>
+          <ScrollView horizontal showsHorizontalScrollIndicator
+            style={styles.tools} contentContainerStyle={styles.toolStrip}>
+            {toolbarButton('Files', 'folder-outline', () => showMode('files'), mode === 'files')}
+            <Pressable accessibilityRole="button" accessibilityLabel={`Switch vault, ${vaultName}`}
+              accessibilityState={{ expanded: mode === 'vaults' }}
               onPress={() => showMode(mode === 'vaults' ? 'files' : 'vaults')}
-              style={[styles.vaultButton, { borderColor: colors.border, borderRadius: metrics.controlRadius, backgroundColor: colors.bgPrimary }]}>
-              <Ionicons name="folder-outline" size={17} color={colors.textMuted} />
-              <Text numberOfLines={1} style={{ flex: 1, color: colors.textPrimary, fontWeight: '600' }}>{vaultName}</Text>
-              <Ionicons name="chevron-down" size={15} color={colors.textMuted} />
+              style={[styles.vaultButton, { borderRadius: metrics.controlRadius,
+                backgroundColor: mode === 'vaults' ? colors.accent + '22' : colors.bgTertiary }]}>
+              <Text numberOfLines={1} style={[styles.vaultName, { color: colors.textPrimary }]}>{vaultName}</Text>
+              <Ionicons name="chevron-down" size={12} color={colors.textMuted} />
             </Pressable>
-            {fileCommands.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel={mode === 'actions' ? 'Show files' : 'File actions'}
-              onPress={() => showMode(mode === 'actions' ? 'files' : 'actions')} style={styles.iconButton}>
-              <Ionicons name={mode === 'actions' ? 'folder-outline' : 'ellipsis-horizontal'} size={20} color={colors.textPrimary} />
-            </Pressable>}
-          </View>
-          {gitActivity && directoryUri(gitActivity.vaultPath) === root && (
-            <View style={{ paddingHorizontal: 12, paddingBottom: 7 }}><GitSyncProgress activity={gitActivity} /></View>
-          )}
-          {mode === 'vaults' ? <VaultSwitcher visible embedded onClose={() => showMode('files')}
-            onVaultChange={() => { onClose(); onVaultChange(); }} />
-            : mode === 'actions' ? <FlatList data={fileCommands} keyExtractor={(item, index) => item.label + ':' + index}
-              renderItem={({ item }) => <Pressable accessibilityRole="button" style={styles.action} onPress={() => {
-                dismiss();
-                requestAnimationFrame(item.run);
-              }}><Text style={{ color: colors.textPrimary }}>{item.label}</Text></Pressable>} />
-            : <>
-              {navigateIntoFolders && <ScrollView ref={breadcrumbScroll} horizontal showsHorizontalScrollIndicator={false}
-                accessibilityLabel="Folder path" style={{ flexGrow: 0 }} contentContainerStyle={styles.breadcrumbs}
-                onContentSizeChange={() => breadcrumbScroll.current?.scrollToEnd({ animated: false })}>
-                {breadcrumbs.map(({ name, path }, index) => (
-                  <View key={path} style={styles.breadcrumb}>
-                    {index > 0 && <Ionicons name="chevron-forward" size={12} color={colors.textMuted} />}
-                    {path === folder ? <Text accessibilityRole="header" numberOfLines={1}
-                      style={[styles.crumbLabel, { color: colors.textPrimary, fontWeight: '700' }]}>{name}</Text>
-                      : <Pressable accessibilityRole="button" onPress={() => goToFolder(path)}>
-                        <Text numberOfLines={1} style={[styles.crumbLabel, { color: colors.accent }]}>{name}</Text>
-                      </Pressable>}
-                  </View>
-                ))}
-              </ScrollView>}
-              {banner && <Image source={{ uri: vaultFileUri(vaultPath, banner) }} resizeMode="cover"
-                style={{ width: '100%', height: 80 }} />}
-              <NotesList key={navigateIntoFolders ? folder : root} files={tree.entries} indentation={tree.indentation} expanded={navigateIntoFolders ? undefined : expanded}
-                currentDir={folder} vaultPath={vaultPath} selectedPath={notePath} editIconPath={editIconPath}
-                initialOffset={listStart.offset} focusSelected={listStart.focus} onScrollOffset={value => { latestOffset.current = value; }}
-                sortMode={sortMode} onSortModeChange={setSortMode} onReorder={reorder}
-                isAtRoot onNavigateUp={() => {}} onFolderPress={chooseFolder}
-                onFilePress={entry => { dismiss(); onOpenNote(entry.path); }} onRefresh={refresh} onPullToRefresh={pullToRefresh} />
-            </>}
-        </Animated.View>
+            {tools.map(tool => toolbarButton(tool.label, tool.icon, () => run(tool)))}
+          </ScrollView>
+          {actions.length > 0 && toolbarButton('File actions', 'ellipsis-horizontal',
+            () => showMode(mode === 'actions' ? 'files' : 'actions'), mode === 'actions')}
+          {toolbarButton(mode === 'files' ? 'Close files' : 'Back to files',
+            mode === 'files' ? 'close' : 'chevron-back', close)}
+        </View>
+        {gitActivity && directoryUri(gitActivity.vaultPath) === root && (
+          <View style={{ paddingHorizontal: 12, paddingBottom: 7 }}><GitSyncProgress activity={gitActivity} /></View>
+        )}
+        {mode === 'vaults' ? <VaultSwitcher visible embedded onClose={() => showMode('files')}
+          onVaultChange={() => { onClose(); onVaultChange(); }} />
+          : mode === 'actions' ? <FlatList data={actions} keyExtractor={(item, index) => item.label + ':' + index}
+            renderItem={({ item }) => <Pressable accessibilityRole="button" style={styles.action} onPress={() => run(item)}><Text style={{ color: colors.textPrimary }}>{item.label}</Text></Pressable>} />
+          : <>
+            {navigateIntoFolders && folder !== root && <ScrollView ref={breadcrumbScroll} horizontal showsHorizontalScrollIndicator={false}
+              accessibilityLabel="Folder path" style={{ flexGrow: 0 }} contentContainerStyle={styles.breadcrumbs}
+              onContentSizeChange={() => breadcrumbScroll.current?.scrollToEnd({ animated: false })}>
+              {breadcrumbs.map(({ name, path }, index) => (
+                <View key={path} style={styles.breadcrumb}>
+                  {index > 0 && <Ionicons name="chevron-forward" size={12} color={colors.textMuted} />}
+                  {path === folder ? <Text accessibilityRole="header" numberOfLines={1}
+                    style={[styles.crumbLabel, { color: colors.textPrimary, fontWeight: '700' }]}>{name}</Text>
+                    : <Pressable accessibilityRole="button" onPress={() => goToFolder(path)}>
+                      <Text numberOfLines={1} style={[styles.crumbLabel, { color: colors.accent }]}>{name}</Text>
+                    </Pressable>}
+                </View>
+              ))}
+            </ScrollView>}
+            {banner && <Image source={{ uri: vaultFileUri(vaultPath, banner) }} resizeMode="cover"
+              style={{ width: '100%', height: 80 }} />}
+            <NotesList key={navigateIntoFolders ? folder : root} files={tree.entries} indentation={tree.indentation} expanded={navigateIntoFolders ? undefined : expanded}
+              currentDir={folder} vaultPath={vaultPath} selectedPath={notePath} editIconPath={editIconPath}
+              initialOffset={listStart.offset} focusSelected={listStart.focus} onScrollOffset={value => { latestOffset.current = value; }}
+              sortMode={sortMode} onSortModeChange={setSortMode} onReorder={reorder}
+              isAtRoot onNavigateUp={() => {}} onFolderPress={chooseFolder}
+              onFilePress={entry => { dismiss(); onOpenNote(entry.path); }} onRefresh={refresh} onPullToRefresh={pullToRefresh} />
+          </>}
         {mode === 'files' && <Pressable accessibilityRole="button" accessibilityLabel="Create a note or folder in the selected folder"
-          onPress={() => setCreating(true)} style={[styles.create, { borderRadius: metrics.panelRadius, backgroundColor: colors.accent }]}>
-          <Ionicons name="add" size={21} color={colors.bgPrimary} />
-          <Text style={{ color: colors.bgPrimary, fontWeight: '700' }}>New</Text>
+          onPress={() => setCreating(true)} style={[styles.create, { borderColor: colors.border }]}>
+          <Ionicons name="add" size={19} color={colors.accent} />
+          <Text style={{ color: colors.accent, fontWeight: '600' }}>New</Text>
         </Pressable>}
-        {creating && <CreateModal visible inline currentDir={folder} onClose={() => setCreating(false)}
-          onCreated={refresh} />}
-        <SyncToast message={syncMessage} />
-      </SafeAreaView>
-    </Modal>
+      </Animated.View>
+      {creating && <CreateModal visible inline currentDir={folder} onClose={() => setCreating(false)}
+        onCreated={refresh} />}
+      <SyncToast message={syncMessage} />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  stage: { flex: 1, backgroundColor: 'rgba(17,24,20,0.38)', alignItems: 'flex-start' },
+  stage: { ...StyleSheet.absoluteFill, alignItems: 'flex-start', overflow: 'hidden' },
+  scrim: { backgroundColor: 'rgba(17,24,20,0.38)' },
   drawer: { flex: 1, alignSelf: 'flex-start', borderRightWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
-  title: { fontSize: 20, fontWeight: '700' },
-  header: { paddingLeft: 16, paddingRight: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  iconButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
-  controls: { flexDirection: 'row', alignItems: 'center', paddingLeft: 10, paddingRight: 4, paddingBottom: 5 },
-  vaultButton: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 48, gap: 8, paddingHorizontal: 10, borderWidth: StyleSheet.hairlineWidth },
+  toolbar: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth },
+  tools: { flex: 1, minWidth: 0 },
+  toolStrip: { alignItems: 'center', paddingLeft: 4 },
+  iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  vaultButton: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 4, paddingHorizontal: 7, marginHorizontal: 2 },
+  vaultName: { maxWidth: 44, fontSize: 13, fontWeight: '600' },
   breadcrumbs: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10 },
   breadcrumb: { flexDirection: 'row', alignItems: 'center' },
   crumbLabel: { paddingHorizontal: 6, paddingVertical: 10, maxWidth: 180 },
   action: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 16 },
-  create: { position: 'absolute', right: 10, bottom: 32, minHeight: 48, paddingHorizontal: 11,
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3 },
+  create: { minHeight: 44, paddingHorizontal: 12, borderTopWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row', alignItems: 'center', gap: 5 },
 });

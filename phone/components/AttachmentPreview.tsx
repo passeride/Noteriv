@@ -5,12 +5,13 @@ import { Image } from 'expo-image';
 import { startActivityAsync } from 'expo-intent-launcher';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { isAvailableAsync, shareAsync } from 'expo-sharing';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Alert, BackHandler, Keyboard, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { GestureDetector, useCompetingGestures, useExclusiveGestures, useSimultaneousGestures } from 'react-native-gesture-handler';
 import Animated, { useSharedValue } from 'react-native-reanimated';
-import FileDrawer from '@/components/FileDrawer';
+import FileDrawer, { type FileDrawerHandle } from '@/components/FileDrawer';
+import { useFileDrawerMotion } from '@/components/useFileDrawerMotion';
 import SyncToast from '@/components/SyncToast';
 import SyncStatusSheet from '@/components/SyncStatusSheet';
 import QuickLauncher, { type LauncherMode } from '@/components/QuickLauncher';
@@ -39,15 +40,18 @@ export default function AttachmentPreview({ path, kind }: { path: string; kind: 
   const [failed, setFailed] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [overlay, setOverlay] = useState<'drawer' | LauncherMode | null>(null);
-  const openDrawer = () => setOverlay('drawer');
+  const openDrawer = useCallback(() => setOverlay('drawer'), []);
+  const drawer = useFileDrawerMotion(overlay === 'drawer', openDrawer);
+  const drawerRef = useRef<FileDrawerHandle>(null);
   const openCommands = () => setOverlay('commands');
   const openSearch = () => setOverlay('files');
   const openFile = (nextPath: string) => { if (nextPath !== path) open({ path: nextPath }); };
   const {
-    commands: fileCommands, syncVault, syncBusy, syncMessage, syncStatusVisible, closeSyncStatus, openSyncSettings,
+    commands: fileCommands, tools: drawerTools, syncVault, syncBusy, syncMessage, syncStatusVisible, closeSyncStatus, openSyncSettings,
   } = useFilePanelActions({ openFile, openSearch });
   const closeOverlay = useCallback(() => { Keyboard.dismiss(); setOverlay(null); }, []);
   const handleBack = useCallback(() => {
+    if (drawerRef.current) { drawerRef.current.back(); return; }
     if (overlay) { closeOverlay(); return; }
     if (!back()) router.replace('/');
   }, [back, closeOverlay, overlay, router]);
@@ -73,8 +77,8 @@ export default function AttachmentPreview({ path, kind }: { path: string; kind: 
   const enabled = !!vault && !overlay;
   const nativePdf = kind === 'pdf' && !!uri && !failed && Platform.OS !== 'web';
   const interactive = kind === 'cad' || kind === 'video';
-  const bodySwipe = useFileSwipes(enabled && !nativePdf, openDrawer, openCommands, next, interactive);
-  const headerSwipe = useFileSwipes(enabled, openDrawer, openCommands, next);
+  const bodySwipe = useFileSwipes(enabled && !nativePdf, drawer, openCommands, next, interactive);
+  const headerSwipe = useFileSwipes(enabled, drawer, openCommands, next);
   const scroll = useSharedValue(0);
   const { gesture: headerPull } = useCommandPull(enabled ? openCommands : undefined, scroll);
   const { gesture: bodyPull } = useCommandPull(enabled && !interactive && !nativePdf ? openCommands : undefined, scroll);
@@ -144,53 +148,59 @@ export default function AttachmentPreview({ path, kind }: { path: string; kind: 
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: colors.bgPrimary }]}>
-      {vaultPath && showHistory && <GitFileHistory vaultPath={vaultPath} filePath={path}
-        onClose={() => setShowHistory(false)} />}
-      <GestureDetector gesture={headerGestures}>
-        <View style={[styles.header, { backgroundColor: colors.bgSecondary, borderBottomColor: colors.border }]}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Back" style={styles.iconButton}
-            onPress={handleBack}>
-            <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
-          </Pressable>
-          {vault && <Pressable accessibilityRole="button" accessibilityLabel="Browse files" style={styles.iconButton}
-            onPress={openDrawer}>
-            <Ionicons name="folder-outline" size={21} color={colors.textPrimary} />
-          </Pressable>}
-          <Text numberOfLines={1} style={[styles.title, { color: colors.textPrimary }]}>{name}</Text>
-          {uri && <Pressable accessibilityRole="button" accessibilityLabel="Open with" style={styles.iconButton}
-            onPress={() => void openExternally()}>
-            <Ionicons name="open-outline" size={22} color={colors.textPrimary} />
-          </Pressable>}
+      <View style={styles.screen}>
+        <View style={styles.screen} accessibilityElementsHidden={overlay === 'drawer'}
+          importantForAccessibility={overlay === 'drawer' ? 'no-hide-descendants' : 'auto'}>
+          {vaultPath && showHistory && <GitFileHistory vaultPath={vaultPath} filePath={path}
+            onClose={() => setShowHistory(false)} />}
+          <GestureDetector gesture={headerGestures}>
+            <View style={[styles.header, { backgroundColor: colors.bgSecondary, borderBottomColor: colors.border }]}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Back" style={styles.iconButton}
+                onPress={handleBack}>
+                <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
+              </Pressable>
+              {vault && <Pressable accessibilityRole="button" accessibilityLabel="Browse files" style={styles.iconButton}
+                onPress={openDrawer}>
+                <Ionicons name="folder-outline" size={21} color={colors.textPrimary} />
+              </Pressable>}
+              <Text numberOfLines={1} style={[styles.title, { color: colors.textPrimary }]}>{name}</Text>
+              {uri && <Pressable accessibilityRole="button" accessibilityLabel="Open with" style={styles.iconButton}
+                onPress={() => void openExternally()}>
+                <Ionicons name="open-outline" size={22} color={colors.textPrimary} />
+              </Pressable>}
+            </View>
+          </GestureDetector>
+          {nativePdf ? (
+            // The native PDF view needs to own pinch and drag. File swipes remain available in the header.
+            <View style={styles.screen}>{preview}</View>
+          ) : (
+            <GestureDetector gesture={kind === 'image' ? imageGestures : bodyGestures}>
+              <View style={kind === 'image' ? styles.imageViewport : styles.screen}
+                onLayout={kind === 'image' ? imageZoom.onLayout : undefined}>{preview}</View>
+            </GestureDetector>
+          )}
         </View>
-      </GestureDetector>
-      {nativePdf ? (
-        // The native PDF view needs to own pinch and drag. File swipes remain available in the header.
-        <View style={styles.screen}>{preview}</View>
-      ) : (
-        <GestureDetector gesture={kind === 'image' ? imageGestures : bodyGestures}>
-          <View style={kind === 'image' ? styles.imageViewport : styles.screen}
-            onLayout={kind === 'image' ? imageZoom.onLayout : undefined}>{preview}</View>
-        </GestureDetector>
-      )}
-      {vault && overlay === 'drawer' && <FileDrawer vaultPath={vault.path} vaultName={vault.name} notePath={path}
-        fileCommands={fileCommands} onVaultChange={() => router.dismissTo('/')} onRefresh={refreshFiles}
-        onPullToRefresh={syncVault} syncMessage={syncMessage} navigateIntoFolders={settings.fileDrawerBreadcrumbs}
-        opening={settings.fileDrawerOpening} onClose={closeOverlay}
-        onOpenNote={openFile} />}
-      {vault && (overlay === 'commands' || overlay === 'files') &&
-        <QuickLauncher mode={overlay} onModeChange={setOverlay} vaultPath={vault.path}
-          onClose={closeOverlay} onFileSelect={openFile}
-          commands={[
-            { label: 'Browse files', run: openDrawer },
-            ...(uri ? [{ label: 'Open with', run: () => void openExternally() }] : []),
-            ...(canShowHistory ? [{ label: 'Git: File history', run: () => setShowHistory(true) }] : []),
-            ...fileCommands,
-          ]} />}
-      {overlay !== 'drawer' && !syncStatusVisible && <SyncToast message={syncMessage} />}
-      {vault?.gitRemote && syncStatusVisible && (
-        <SyncStatusSheet vaultPath={vault.path} busy={syncBusy} syncMessage={syncMessage} onSync={() => void syncVault()}
-          onClose={closeSyncStatus} onSettings={openSyncSettings} />
-      )}
+        {vault && drawer.visible && <FileDrawer ref={overlay === 'drawer' ? drawerRef : undefined}
+          open={overlay === 'drawer'} motion={drawer} tools={drawerTools} key={vault.id} vaultPath={vault.path} vaultName={vault.name} notePath={path}
+          fileCommands={fileCommands} onVaultChange={() => router.dismissTo('/')} onRefresh={refreshFiles}
+          onPullToRefresh={syncVault} syncMessage={syncMessage} navigateIntoFolders={settings.fileDrawerBreadcrumbs}
+          opening={settings.fileDrawerOpening} onClose={closeOverlay}
+          onOpenNote={openFile} />}
+        {vault && (overlay === 'commands' || overlay === 'files') &&
+          <QuickLauncher mode={overlay} onModeChange={setOverlay} vaultPath={vault.path}
+            onClose={closeOverlay} onFileSelect={openFile}
+            commands={[
+              { label: 'Browse files', run: openDrawer },
+              ...(uri ? [{ label: 'Open with', run: () => void openExternally() }] : []),
+              ...(canShowHistory ? [{ label: 'Git: File history', run: () => setShowHistory(true) }] : []),
+              ...fileCommands,
+            ]} />}
+        {!drawer.visible && !syncStatusVisible && <SyncToast message={syncMessage} />}
+        {vault?.gitRemote && syncStatusVisible && (
+          <SyncStatusSheet vaultPath={vault.path} busy={syncBusy} syncMessage={syncMessage} onSync={() => void syncVault()}
+            onClose={closeSyncStatus} onSettings={openSyncSettings} />
+        )}
+      </View>
     </SafeAreaView>
   );
 }

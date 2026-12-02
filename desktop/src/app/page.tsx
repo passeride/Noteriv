@@ -306,6 +306,9 @@ function Home() {
 
   // Modals / overlays
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"general" | "sync">("general");
+  const [switchingBranch, setSwitchingBranch] = useState(false);
+  const branchSwitchRef = useRef(false);
   const [workspaceTools, setWorkspaceTools] = useState(false);
   const [launcher, setLauncher] = useState<"files" | "commands" | null>(null);
   const [showVaultSearch, setShowVaultSearch] = useState(false);
@@ -1038,7 +1041,7 @@ function Home() {
   const performSync = useCallback(async (message?: string) => {
     if (!window.electronAPI || !activeVault || showKnowledgeIngest) return;
     // A slow or unreachable remote can take a minute to fail; don't stack syncs.
-    if (syncInFlightRef.current) return;
+    if (syncInFlightRef.current || branchSwitchRef.current) return;
     syncInFlightRef.current = true;
     setSyncStatus("syncing");
     try {
@@ -1178,6 +1181,41 @@ function Home() {
     }
     return true;
   }, [tabs, emitPluginFile]);
+
+  const handleSwitchGitBranch = useCallback(async (branch: string) => {
+    if (!activeVault || !window.electronAPI) throw new Error("Open a Git vault first.");
+    if (syncInFlightRef.current || branchSwitchRef.current) throw new Error("Wait for the current sync to finish.");
+    const api = window.electronAPI;
+    const before = tabsRef.current;
+    if (before.some((tab) => !tab.kind && isTabDirty(tab))) {
+      throw new Error("Save your open notes before switching branches.");
+    }
+    branchSwitchRef.current = true;
+    setSwitchingBranch(true);
+    try {
+      const previous = await api.gitStatus(activeVault.path);
+      const status = await api.gitNative<GitStatus>({ action: "switchBranch", dir: activeVault.path, branch }, activeVault.id);
+      if (previous.branch !== status.branch) {
+        // Close tabs for attachments, which keep branch-specific state in
+        // their viewers. Reload notes so the editor never saves stale text.
+        setTabs([]);
+        setActiveTab(null);
+        setSplitTab(null);
+        setSidebarRefresh(value => value + 1);
+        setVaultFilesTick(value => value + 1);
+        const restored = await readTabs(before.filter(tab => !tab.kind).map(tab => tab.filePath)).catch(() => []);
+        setTabs(restored);
+        setActiveTab(restored.some(tab => tab.filePath === activeTab) ? activeTab : restored[0]?.filePath ?? null);
+      }
+      setGitChanges(status.changes);
+      setLastSyncTime(null);
+      setSyncStatus("idle");
+      setSyncError(null);
+    } finally {
+      branchSwitchRef.current = false;
+      setSwitchingBranch(false);
+    }
+  }, [activeVault, activeTab, readTabs]);
 
   const handleSetupComplete = useCallback(async (vault: Vault) => {
     setActiveVault(vault);
@@ -2816,6 +2854,7 @@ function Home() {
       insertTaskList: () => { if (view) editorInsertTaskList(view); },
       insertTable: () => { if (view) editorInsertTable(view); },
       gitSync: handleGitSync,
+      gitSyncBranch: () => { setSettingsSection("sync"); setShowSettings(true); },
       dailyNote: handleDailyNote,
       toggleWorkspaceTools: () => setWorkspaceTools(value => !value),
       noteDetails: () => { if (currentTab && !currentTab.kind) setNoteDetails(section => section ? null : "outline"); },
@@ -3562,7 +3601,10 @@ function Home() {
       {/* Settings */}
       {showSettings && (
         <SettingsModal
-            onBeforeGitOperation={saveWorkspace}
+          onBeforeGitOperation={saveWorkspace}
+          onSwitchGitBranch={handleSwitchGitBranch}
+          initialSection={settingsSection}
+          switchingBranch={switchingBranch}
           settings={settings}
           hotkeys={hotkeys}
           platform={platform}
@@ -3574,7 +3616,12 @@ function Home() {
           onOpenPlugins={() => { setShowSettings(false); openPlugins(); }}
           onOpenSnippets={() => { setShowSettings(false); setShowCSSSnippets(true); }}
           pluginTabs={pluginUI.settingsTabs}
-          onClose={() => setShowSettings(false)}
+          onClose={() => {
+            if (!branchSwitchRef.current) {
+              setShowSettings(false);
+              setSettingsSection("general");
+            }
+          }}
         />
       )}
 
@@ -3635,6 +3682,7 @@ function Home() {
         <CommandPalette
           hotkeys={hotkeys.filter(({ action }) => {
             if (action === "editFileDecoration") return !!activeVaultPath && !!activeTab && !!decorationKey(activeVaultPath, activeTab);
+            if (action === "gitSyncBranch") return Boolean(activeVault?.gitRemote);
             if (action === "toggleNativeMenu") return platform === "win32";
             if (action === "noteHistory") return !!currentTab && !!activeVault;
             if (action === "recoverDeletedFiles") return !!activeVault;
@@ -3830,6 +3878,7 @@ function Home() {
       {/* Calendar View */}
       {showCalendarView && activeVault && (
         <CalendarView
+          key={activeVault.path}
           vaultPath={activeVault.path}
           onFileSelect={(f) => { openFile(f); setShowCalendarView(false); }}
           onCreateDailyNote={(date) => { handleCreateDailyNote(date); setShowCalendarView(false); }}

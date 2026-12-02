@@ -5,7 +5,8 @@ import type { HandwritingLanguage } from './handwriting';
 
 type InkModule = {
   isBoox(): boolean;
-  refreshDisplay(full: boolean): Promise<void>;
+  refreshDisplay(full: boolean): Promise<boolean>;
+  optimizeReading(enabled: boolean): Promise<boolean>;
   isModelDownloaded(language: HandwritingLanguage): Promise<boolean>;
   downloadModel(language: HandwritingLanguage): Promise<void>;
 };
@@ -16,9 +17,12 @@ export type InkPadHandle = {
   recognize(language: HandwritingLanguage, precedingText: string): Promise<string[]>;
 };
 
+export type PenMode = 'android' | 'waiting' | 'boox' | 'fallback';
+
 type InkPadProps = ViewProps & {
   useBooxPen: boolean;
   inputEnabled: boolean;
+  onPenMode(event: { nativeEvent: { mode: PenMode } }): void;
   onStrokeCount(event: { nativeEvent: { count: number } }): void;
   ref?: Ref<InkPadHandle>;
 };

@@ -1,3 +1,5 @@
+import { GitSyncProgress } from '@/components/GitSyncProgress';
+import { useGitSyncActivity } from '@/lib/git-sync-progress';
 import React, { useEffect, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -33,6 +35,8 @@ export default function SyncStatusSheet({ vaultPath, busy, syncMessage, onSync, 
     return () => { active = false; };
   }, [busy, vaultPath]);
 
+  const activity = useGitSyncActivity();
+  const gitActivity = activity?.vaultPath === vaultPath ? activity : undefined;
   const pending = (status?.changes ?? 0) + (status?.ahead ?? 0);
   const syncError = error || status?.sync.lastError;
   const conflicts = status?.conflicts.length ?? 0;
@@ -40,7 +44,7 @@ export default function SyncStatusSheet({ vaultPath, busy, syncMessage, onSync, 
   const title = running ? 'Syncing…' : conflicts ? 'Sync conflict' : syncError ? 'Sync needs attention'
     : pending ? 'Saved locally' : status ? 'Ready to sync' : 'Checking sync status…';
   const detail = conflicts ? 'Review the conflicting files in Git Sync settings.' : syncError
-    || (pending ? 'Local changes are waiting to sync.' : status?.sync.lastSuccess
+    || (status?.historyPending ? 'Current files are ready. Git history remains to be downloaded.' : pending ? 'Local changes are waiting to sync.' : status?.sync.lastSuccess
       ? 'Last synced ' + new Date(status.sync.lastSuccess * 1000).toLocaleString() : undefined);
   const statusColor = conflicts || syncError ? colors.red : colors.green;
 
@@ -57,11 +61,12 @@ export default function SyncStatusSheet({ vaultPath, busy, syncMessage, onSync, 
               <Ionicons name="close" size={22} color={colors.textPrimary} />
             </Pressable>
           </View>
+          {gitActivity && <GitSyncProgress activity={gitActivity} />}
           {!!detail && <Text style={{ color: colors.textSecondary, marginVertical: 8 }} accessibilityLiveRegion="polite">{detail}</Text>}
           <View style={styles.actions}>
             <Pressable accessibilityRole="button" onPress={onSync} disabled={!!running || !!conflicts}
               style={[styles.action, { opacity: running || conflicts ? 0.45 : 1, borderRadius: metrics.controlRadius, backgroundColor: colors.accent + '18' }]}>
-              <Text style={{ color: colors.accent, fontWeight: '700' }}>{syncError ? 'Retry sync' : 'Sync now'}</Text>
+              <Text style={{ color: colors.accent, fontWeight: '700' }}>{syncError ? 'Retry sync' : status?.historyPending ? 'Download history' : 'Sync now'}</Text>
             </Pressable>
             <Pressable accessibilityRole="button" onPress={() => { onClose(); requestAnimationFrame(onSettings); }} style={styles.action}>
               <Text style={{ color: colors.accent, fontWeight: '700' }}>{conflicts ? 'Review conflicts' : 'Sync settings'}</Text>

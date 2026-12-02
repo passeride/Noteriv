@@ -1,6 +1,7 @@
 //! One Git implementation for Tauri and the local Expo module. No forge REST API.
 //! Conflicts stay in the Git index until the user explicitly resolves them.
 mod plugin_vault;
+mod progress;
 mod recovery;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use fs2::FileExt;
@@ -43,6 +44,7 @@ pub struct Credentials {
 #[serde(rename_all = "camelCase")]
 pub struct SyncState {
     pub last_success: Option<u64>,
+    branch: Option<String>,
     pub last_error: Option<String>,
 }
 #[derive(Default, Debug, Serialize, Deserialize)]
@@ -50,6 +52,7 @@ pub struct SyncState {
 pub struct Status {
     pub is_repo: bool,
     pub branch: Option<String>,
+    pub sync_branch: Option<String>,
     pub remote: Option<String>,
     pub changes: usize,
     pub changed_files: Vec<String>,
@@ -57,6 +60,7 @@ pub struct Status {
     pub ahead: usize,
     pub behind: usize,
     pub merge_pending: bool,
+    pub history_pending: bool,
     pub in_progress: bool,
     pub pulled: usize,
     pub pushed: usize,
@@ -205,13 +209,19 @@ fn state_path(repo: &Repository) -> PathBuf {
     repo.path().join("noteriv-sync.json")
 }
 fn read_state(repo: &Repository) -> SyncState {
-    fs::read(state_path(repo))
+    let state: SyncState = fs::read(state_path(repo))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let branch = branch_name(repo).ok();
+    if state.branch.is_some() && state.branch != branch {
+        return SyncState::default();
+    }
+    state
 }
 fn record(repo: &Repository, error: Option<&Error>, success: bool) -> Result<()> {
     let mut state = read_state(repo);
+    state.branch = branch_name(repo).ok();
     state.last_error = error.map(|error| sync_error_hint(error).into());
     if success {
         state.last_success = Some(
@@ -297,11 +307,16 @@ pub fn init(path: &Path) -> Result<()> {
     scrub_legacy_urls(&repo)?;
     exclude_metadata(&repo)
 }
-fn select_initial_branch(path: &Path, branch: &str) -> Result<()> {
+fn branch_ref(branch: &str) -> Result<String> {
     let reference = format!("refs/heads/{branch}");
-    if !git2::Reference::is_valid_name(&reference) {
+    if branch == "HEAD" || !git2::Reference::is_valid_name(&reference) {
         return Err(fail("Invalid branch"));
     }
+    Ok(reference)
+}
+
+fn select_initial_branch(path: &Path, branch: &str) -> Result<()> {
+    let reference = branch_ref(branch)?;
     let repo = Repository::open(path)?;
     let _lock = lock(&repo)?;
     let result = match repo.head() {
@@ -312,19 +327,235 @@ fn select_initial_branch(path: &Path, branch: &str) -> Result<()> {
     result
 }
 
-pub fn clone_repository(remote: &str, path: &Path, creds: &Credentials) -> Result<()> {
-    check_credentials(remote, creds)?;
-    if path.exists() && fs::read_dir(path).map_err(io)?.next().is_some() {
-        return Err(fail("Clone destination must be empty"));
+fn clone_destination_is_empty(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Ok(fs::read_dir(path).map_err(io)?.next().is_none()),
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(io(error)),
     }
-    let mut fetch = FetchOptions::new();
-    fetch.remote_callbacks(callbacks(creds));
-    fetch.follow_redirects(git2::RemoteRedirect::None);
-    git2::build::RepoBuilder::new()
-        .fetch_options(fetch)
-        .clone(remote, path)?;
-    init(path)
 }
+
+fn stage_clone(path: &Path, clone: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    if !clone_destination_is_empty(path)? {
+        return Err(fail("The destination already contains files. Choose another folder, or open it as an existing vault."));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(io)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".noteriv-clone-")
+        .tempdir_in(parent)
+        .map_err(io)?;
+    let checkout = staging.path().join("worktree");
+    clone(&checkout)?;
+    // Only remove an empty directory, including one left by an old setup.
+    // A retry or a concurrent writer must never lose existing files.
+    match fs::remove_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io(error)),
+    }
+    fs::rename(checkout, path).map_err(io)
+}
+
+pub fn clone_repository(remote: &str, path: &Path, creds: &Credentials) -> Result<()> {
+    clone_branch(remote, path, creds, None)
+}
+
+pub fn clone_branch(
+    remote: &str,
+    path: &Path,
+    creds: &Credentials,
+    branch: Option<&str>,
+) -> Result<()> {
+    check_credentials(remote, creds)?;
+    if let Some(branch) = branch {
+        branch_ref(branch)?;
+    }
+    stage_clone(path, |checkout| {
+        retry_fetch(|| {
+            let mut fetch = FetchOptions::new();
+            fetch.remote_callbacks(callbacks(creds));
+            fetch.follow_redirects(git2::RemoteRedirect::None);
+            let mut builder = git2::build::RepoBuilder::new();
+            if let Some(branch) = branch {
+                builder.branch(branch);
+            }
+            let repo = builder
+                .remote_create(|repo, name, url| {
+                    repo.config()?.set_bool("core.symlinks", false)?;
+                    repo.remote(name, url)
+                })
+                .fetch_options(fetch)
+                .clone(remote, checkout)?;
+            if let Some(branch) = branch {
+                if branch_name(&repo)? != branch || repo.head().is_err() {
+                    return Err(fail(
+                        "The selected branch is no longer available on the remote.",
+                    ));
+                }
+                pin_sync_branch(&repo, branch)?;
+            }
+            Ok(())
+        })?;
+        init(checkout)
+    })
+}
+const SYNC_BRANCH_KEY: &str = "noteriv.syncBranch";
+
+fn pinned_sync_branch(repo: &Repository) -> Result<Option<String>> {
+    match repo.config()?.get_string(SYNC_BRANCH_KEY) {
+        Ok(branch) => Ok(Some(branch)),
+        Err(error) if error.code() == ErrorCode::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn pin_sync_branch(repo: &Repository, branch: &str) -> Result<()> {
+    repo.config()?.set_str(SYNC_BRANCH_KEY, branch)
+}
+
+fn prepare_sync_branch(path: &Path, branch: &str) -> Result<()> {
+    let reference = branch_ref(branch)?;
+    let repo = Repository::open(path)?;
+    let _lock = lock(&repo)?;
+    if matches!(repo.head(), Err(error) if error.code() == ErrorCode::UnbornBranch) {
+        repo.set_head(&reference)?;
+    }
+    pin_sync_branch(&repo, branch)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBranches {
+    branches: Vec<String>,
+    default_branch: Option<String>,
+}
+
+pub fn list_remote_branches(url: &str, creds: &Credentials) -> Result<RemoteBranches> {
+    check_credentials(url, creds)?;
+    // Keep the scratch repository alive for transports that consult its config.
+    let directory = tempfile::tempdir().map_err(io)?;
+    let repo = Repository::init_bare(directory.path())?;
+    let remote = repo.remote_anonymous(url)?;
+    read_remote_branches(remote, creds).map_err(|error| network_error(error, creds))
+}
+
+pub fn origin_branches(path: &Path, creds: &Credentials) -> Result<RemoteBranches> {
+    let repo = Repository::open(path)?;
+    let remote = repo.find_remote("origin")?;
+    read_remote_branches(remote, creds).map_err(|error| network_error(error, creds))
+}
+
+fn read_remote_branches(
+    mut remote: git2::Remote<'_>,
+    creds: &Credentials,
+) -> Result<RemoteBranches> {
+    check_credentials(remote.url().unwrap_or(""), creds)?;
+    let connection = remote.connect_auth(git2::Direction::Fetch, Some(callbacks(creds)), None)?;
+    let mut branches: Vec<_> = connection
+        .list()?
+        .iter()
+        .filter_map(|head| head.name().strip_prefix("refs/heads/"))
+        .filter(|branch| branch_ref(branch).is_ok())
+        .map(str::to_owned)
+        .collect();
+    branches.sort_unstable();
+    branches.dedup();
+    let default_branch = connection.default_branch().ok().and_then(|reference| {
+        let name = reference.as_str()?.strip_prefix("refs/heads/")?;
+        branches.iter().any(|b| b == name).then(|| name.to_owned())
+    });
+    Ok(RemoteBranches {
+        branches,
+        default_branch,
+    })
+}
+
+pub fn switch_sync_branch(path: &Path, branch: &str, creds: &Credentials) -> Result<()> {
+    let reference = branch_ref(branch)?;
+    let repo = Repository::open(path)?;
+    let _lock = lock(&repo)?;
+    if repo.state() != RepositoryState::Clean {
+        return Err(fail(
+            "Finish the Git operation in progress before switching branches.",
+        ));
+    }
+    if branch_name(&repo).ok().as_deref() == Some(branch) {
+        return pin_sync_branch(&repo, branch);
+    }
+    if repo.is_shallow() {
+        return Err(fail("Download the Git history before switching branches."));
+    }
+    exclude_metadata(&repo)?;
+    let mut options = StatusOptions::new();
+    options.include_untracked(true).recurse_untracked_dirs(true);
+    if !repo.statuses(Some(&mut options))?.is_empty() {
+        return Err(fail(
+            "Commit or sync the changes on the current branch before switching branches.",
+        ));
+    }
+
+    fetch_repo(
+        &repo,
+        creds,
+        FetchMode::Branch {
+            name: branch,
+            depth: 0,
+        },
+        None,
+    )
+    .map_err(|error| network_error(error, creds))?;
+    if !repo.statuses(Some(&mut options))?.is_empty() {
+        return Err(fail(
+            "Files changed while downloading the branch. Commit those changes and try again.",
+        ));
+    }
+    let remote = repo.find_reference(&format!("refs/remotes/origin/{branch}"))?;
+    let local = match repo.find_branch(branch, git2::BranchType::Local) {
+        Ok(local) => local,
+        Err(error) if error.code() == ErrorCode::NotFound => {
+            let mut local = repo.branch(branch, &remote.peel_to_commit()?, false)?;
+            local.set_upstream(Some(&format!("origin/{branch}")))?;
+            local
+        }
+        Err(error) => return Err(error),
+    };
+    let target = local.get().peel_to_commit()?;
+    let old_commit = repo.head().ok().and_then(|head| head.target());
+    let old_pin = pinned_sync_branch(&repo)?;
+    repo.config()?.set_bool("core.symlinks", false)?;
+
+    // Set the sync guard before changing HEAD. If checkout is interrupted,
+    // the next sync cannot commit the old working tree to the new branch.
+    pin_sync_branch(&repo, branch)?;
+    let switched = (|| {
+        repo.checkout_tree(
+            target.as_object(),
+            Some(CheckoutBuilder::new().safe().overwrite_ignored(false)),
+        )?;
+        if let Err(error) = repo.set_head(&reference) {
+            if let Some(old_commit) = old_commit {
+                let original = repo.find_commit(old_commit)?;
+                repo.checkout_tree(original.as_object(), Some(CheckoutBuilder::new().safe()))?;
+            }
+            return Err(error);
+        }
+        Ok(())
+    })();
+    if let Err(error) = switched {
+        match old_pin {
+            Some(previous) => pin_sync_branch(&repo, &previous)?,
+            None => repo.config()?.remove(SYNC_BRANCH_KEY)?,
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn set_remote(path: &Path, remote: &str) -> Result<()> {
     let repo = Repository::open(path)?;
     let _lock = lock(&repo)?;
@@ -395,10 +626,12 @@ pub fn status(path: &Path) -> Result<Status> {
         changed_files,
         conflicts,
         branch,
+        sync_branch: pinned_sync_branch(&repo)?,
         remote,
         ahead,
         behind,
         merge_pending: repo.state() == RepositoryState::Merge,
+        history_pending: repo.is_shallow(),
         sync: read_state(&repo),
     })
 }
@@ -506,6 +739,28 @@ fn sync_error_hint(error: &Error) -> &'static str {
     }
 }
 
+fn network_error(error: Error, creds: &Credentials) -> Error {
+    let mut message = error.message().to_owned();
+    for secret in [
+        Some(creds.token.as_str()),
+        creds.ssh_private_key.as_deref(),
+        creds.ssh_passphrase.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !secret.is_empty() {
+            message = message.replace(secret, "[redacted]");
+        }
+    }
+    let detail: String = message.chars().take(1000).collect();
+    if interrupted_transfer(&error) {
+        fail(&format!("{} ({detail})", sync_error_hint(&error)))
+    } else {
+        fail(&detail)
+    }
+}
+
 fn retry_fetch(mut fetch: impl FnMut() -> Result<()>) -> Result<()> {
     match fetch() {
         Err(error) if interrupted_transfer(&error) => {
@@ -516,24 +771,80 @@ fn retry_fetch(mut fetch: impl FnMut() -> Result<()>) -> Result<()> {
     }
 }
 
-fn fetch_repo(repo: &Repository, creds: &Credentials) -> Result<()> {
+#[derive(Clone, Copy)]
+enum FetchMode<'a> {
+    All,
+    Branch { name: &'a str, depth: i32 },
+}
+
+fn fetch_repo(
+    repo: &Repository,
+    creds: &Credentials,
+    mode: FetchMode<'_>,
+    progress: Option<&progress::Progress>,
+) -> Result<()> {
+    let mut attempt = 0;
     retry_fetch(|| {
-        // Each attempt gets a new transport. Retrying a fetch is safe because
-        // merge and push only run after the download has succeeded.
+        let phase = match (mode, attempt) {
+            (
+                FetchMode::Branch {
+                    depth: i32::MAX, ..
+                },
+                0,
+            ) => "history",
+            (_, 0) => "fetching",
+            _ => "retrying",
+        };
+        attempt += 1;
+        if let Some(progress) = progress {
+            progress.phase(phase);
+        }
         let mut remote = repo.find_remote("origin")?;
         check_credentials(remote.url().unwrap_or(""), creds)?;
+        let mut cb = callbacks(creds);
+        cb.transfer_progress(|stats| {
+            if let Some(progress) = progress {
+                progress.update(
+                    stats.received_bytes(),
+                    stats.indexed_objects(),
+                    stats.total_objects(),
+                );
+            }
+            true
+        });
         let mut options = FetchOptions::new();
-        options.remote_callbacks(callbacks(creds));
+        options.remote_callbacks(cb);
         options.follow_redirects(git2::RemoteRedirect::None);
-        remote.fetch(
-            &["+refs/heads/*:refs/remotes/origin/*"],
-            Some(&mut options),
-            None,
-        )
+        match mode {
+            FetchMode::All => remote.fetch(
+                &["+refs/heads/*:refs/remotes/origin/*"],
+                Some(&mut options),
+                None,
+            ),
+            FetchMode::Branch { name, depth } => {
+                options
+                    .depth(depth)
+                    .download_tags(git2::AutotagOption::None);
+                let spec = format!("+refs/heads/{name}:refs/remotes/origin/{name}");
+                remote.fetch(&[spec], Some(&mut options), None)
+            }
+        }
     })
 }
 
-fn merge_remote(repo: &Repository) -> Result<()> {
+fn checkout_for_sync<'a>(progress: Option<&'a progress::Progress>) -> CheckoutBuilder<'a> {
+    let mut checkout = CheckoutBuilder::new();
+    checkout.safe();
+    if let Some(progress) = progress {
+        checkout.progress(move |_, completed, total| progress.update(0, completed, total));
+    }
+    checkout
+}
+
+fn merge_remote(repo: &Repository, progress: Option<&progress::Progress>) -> Result<()> {
+    if let Some(progress) = progress {
+        progress.phase("applying");
+    }
     let branch = branch_name(repo)?;
     let remote = match repo.find_reference(&format!("refs/remotes/origin/{branch}")) {
         Ok(r) => r,
@@ -548,7 +859,7 @@ fn merge_remote(repo: &Repository) -> Result<()> {
     }
     if analysis.is_fast_forward() || analysis.is_unborn() {
         // SAFE checkout refuses to overwrite edits made while a fetch ran.
-        repo.checkout_tree(target.as_object(), Some(CheckoutBuilder::new().safe()))?;
+        repo.checkout_tree(target.as_object(), Some(&mut checkout_for_sync(progress)))?;
         repo.reference(
             &format!("refs/heads/{branch}"),
             target.id(),
@@ -558,8 +869,8 @@ fn merge_remote(repo: &Repository) -> Result<()> {
         repo.set_head(&format!("refs/heads/{branch}"))?;
         return Ok(());
     }
-    let mut checkout = CheckoutBuilder::new();
-    checkout.safe().allow_conflicts(true);
+    let mut checkout = checkout_for_sync(progress);
+    checkout.allow_conflicts(true);
     repo.merge(&[&annotated], None, Some(&mut checkout))?;
     if repo.index()?.has_conflicts() {
         return Ok(());
@@ -586,7 +897,17 @@ fn finish_merge(repo: &Repository) -> Result<()> {
     )?;
     repo.cleanup_state()
 }
-fn push_repo(repo: &Repository, creds: &Credentials) -> Result<()> {
+fn push_repo(
+    repo: &Repository,
+    creds: &Credentials,
+    progress: Option<&progress::Progress>,
+) -> Result<()> {
+    if repo.is_shallow() {
+        return Err(fail("Download Git history before uploading changes"));
+    }
+    if let Some(progress) = progress {
+        progress.phase("pushing");
+    }
     if repo.index()?.has_conflicts() || repo.state() != RepositoryState::Clean {
         return Err(fail("Resolve the merge before pushing"));
     }
@@ -597,6 +918,11 @@ fn push_repo(repo: &Repository, creds: &Credentials) -> Result<()> {
         creds,
     )?;
     let mut cb = callbacks(creds);
+    cb.push_transfer_progress(|current, total, bytes| {
+        if let Some(progress) = progress {
+            progress.update(bytes, current, total);
+        }
+    });
     // libgit2 may report transport success even when the server rejects the ref.
     cb.push_update_reference(|_, rejection| match rejection {
         Some(_) => Err(fail(
@@ -613,8 +939,27 @@ fn push_repo(repo: &Repository, creds: &Credentials) -> Result<()> {
     )
 }
 pub fn run(path: &Path, action: &str, creds: &Credentials, message: &str) -> Result<Status> {
+    run_with_progress(path, action, creds, message, false, None)
+}
+
+fn run_with_progress(
+    path: &Path,
+    action: &str,
+    creds: &Credentials,
+    message: &str,
+    quick_start: bool,
+    progress: Option<&progress::Progress>,
+) -> Result<Status> {
     let repo = Repository::open(path)?;
     let _lock = lock(&repo)?;
+    let selected = pinned_sync_branch(&repo)?;
+    if let Some(branch) = selected.as_deref() {
+        if matches!(action, "pull" | "sync" | "push")
+            && branch_name(&repo).ok().as_deref() != Some(branch)
+        {
+            return Err(fail(&format!("Git sync is set to {branch}. Switch back to it or select the current branch in Settings.")));
+        }
+    }
     scrub_legacy_urls(&repo)?;
     exclude_metadata(&repo)?;
     let mut pulled = 0;
@@ -622,18 +967,57 @@ pub fn run(path: &Path, action: &str, creds: &Credentials, message: &str) -> Res
     let result = (|| {
         match action {
             "commit" => commit_all(&repo, message)?,
-            "fetch" => fetch_repo(&repo, creds)?,
+            "fetch" => fetch_repo(&repo, creds, FetchMode::All, progress)?,
             "pull" | "sync" => {
-                commit_all(&repo, message)?;
-                if repo.find_remote("origin").is_ok() {
-                    fetch_repo(&repo, creds)?;
-                    let local_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+                let remote = repo.find_remote("origin").ok();
+                let completing_history =
+                    remote.is_some() && repo.is_shallow() && (!quick_start || repo.head().is_ok());
+                if completing_history {
+                    // A resumed download should work even if the user edited
+                    // files before configuring a Git author or before going offline.
                     let branch = branch_name(&repo)?;
+                    fetch_repo(
+                        &repo,
+                        creds,
+                        FetchMode::Branch {
+                            name: &branch,
+                            depth: i32::MAX,
+                        },
+                        progress,
+                    )?;
+                    if repo.is_shallow() {
+                        return Err(fail("The Git server has not provided the full history yet. Sync again before uploading."));
+                    }
+                }
+                if let Some(progress) = progress {
+                    progress.phase("saving");
+                }
+                commit_all(&repo, message)?;
+                if let Some(remote) = remote {
+                    let https = remote.url().is_some_and(|url| url.starts_with("https://"));
+                    let branch = branch_name(&repo)?;
+                    if !completing_history {
+                        let mode = if quick_start && https {
+                            FetchMode::Branch {
+                                name: &branch,
+                                depth: i32::from(repo.head().is_err()),
+                            }
+                        } else if selected.is_some() {
+                            FetchMode::Branch {
+                                name: &branch,
+                                depth: 0,
+                            }
+                        } else {
+                            FetchMode::All
+                        };
+                        fetch_repo(&repo, creds, mode, progress)?;
+                    }
+                    let local_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
                     let remote_tree = repo
                         .find_reference(&format!("refs/remotes/origin/{branch}"))
                         .ok()
                         .and_then(|r| r.peel_to_tree().ok());
-                    merge_remote(&repo)?;
+                    merge_remote(&repo, progress)?;
                     let after_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
                     pulled = repo
                         .diff_tree_to_tree(local_tree.as_ref(), after_tree.as_ref(), None)?
@@ -649,12 +1033,13 @@ pub fn run(path: &Path, action: &str, creds: &Credentials, message: &str) -> Res
                         .ok()
                         .and_then(|head| head.target());
                     if action == "sync"
+                        && !repo.is_shallow()
                         && local_tip.is_some()
                         && local_tip != remote_tip
                         && !repo.index()?.has_conflicts()
                         && repo.state() == RepositoryState::Clean
                     {
-                        push_repo(&repo, creds)?;
+                        push_repo(&repo, creds, progress)?;
                     }
                 }
             }
@@ -664,7 +1049,7 @@ pub fn run(path: &Path, action: &str, creds: &Credentials, message: &str) -> Res
                 }
                 finish_merge(&repo)?;
             }
-            "push" => push_repo(&repo, creds)?,
+            "push" => push_repo(&repo, creds, progress)?,
             _ => return Err(fail("Unknown Git operation")),
         }
         Ok(())
@@ -679,27 +1064,7 @@ pub fn run(path: &Path, action: &str, creds: &Credentials, message: &str) -> Res
             && repo.find_remote("origin").is_ok(),
     )?;
     // Don't persist libgit2 errors: even a server response can contain secrets.
-    result.map_err(|error| {
-        let mut message = error.message().to_owned();
-        for secret in [
-            Some(creds.token.as_str()),
-            creds.ssh_private_key.as_deref(),
-            creds.ssh_passphrase.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !secret.is_empty() {
-                message = message.replace(secret, "[redacted]");
-            }
-        }
-        let detail: String = message.chars().take(1000).collect();
-        if interrupted_transfer(&error) {
-            fail(&format!("{} ({detail})", sync_error_hint(&error)))
-        } else {
-            fail(&detail)
-        }
-    })?;
+    result.map_err(|error| network_error(error, creds))?;
     let mut result = status(path)?;
     result.pulled = pulled;
     result.pushed = if action == "sync" && result.conflicts.is_empty() {
@@ -912,6 +1277,7 @@ pub struct PathActivity {
 // Diff each commit once, regardless of how many files the caller is interested in.
 fn visit_changes(
     repo: &Repository,
+    range: Option<std::ops::Range<i64>>,
     mut visit: impl FnMut(&git2::Commit<'_>, &git2::Diff<'_>) -> bool,
 ) -> Result<()> {
     if repo.head().is_err() {
@@ -922,10 +1288,29 @@ fn visit_changes(
     walk.set_sorting(git2::Sort::TIME)?;
     for id in walk {
         let commit = repo.find_commit(id?)?;
+        // For a calendar range, count the underlying edits once, on the
+        // original commits. A merge can otherwise repeat every incoming edit.
+        if let Some(range) = &range {
+            if !range.contains(&commit.time().seconds()) || commit.parent_count() > 1 {
+                continue;
+            }
+        }
+        let parent = if commit.parent_count() == 0 {
+            None
+        } else {
+            match commit.parent(0) {
+                Ok(parent) => Some(parent.tree()?),
+                Err(error)
+                    if range.is_some()
+                        && repo.is_shallow()
+                        && error.code() == ErrorCode::NotFound =>
+                {
+                    continue
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let tree = commit.tree()?;
-        let parent = (commit.parent_count() > 0)
-            .then(|| commit.parent(0)?.tree())
-            .transpose()?;
         let diff = repo.diff_tree_to_tree(parent.as_ref(), Some(&tree), None)?;
         if !visit(&commit, &diff) {
             break;
@@ -936,13 +1321,21 @@ fn visit_changes(
 
 /// Activity in a vault-relative folder, including descendants and deleted files.
 pub fn path_activity(path: &Path, folder: &str) -> Result<Vec<PathActivity>> {
+    path_activity_in_range(path, folder, None)
+}
+
+fn path_activity_in_range(
+    path: &Path,
+    folder: &str,
+    range: Option<std::ops::Range<i64>>,
+) -> Result<Vec<PathActivity>> {
     let repo = Repository::open(path)?;
     if !folder.is_empty() {
         safe_path(&repo, folder)?;
     }
     let scope = Path::new(folder);
     let mut out = Vec::new();
-    visit_changes(&repo, |commit, diff| {
+    visit_changes(&repo, range, |commit, diff| {
         let paths: std::collections::BTreeSet<_> = diff
             .deltas()
             .flat_map(|delta| [delta.old_file().path(), delta.new_file().path()])
@@ -989,7 +1382,7 @@ pub fn last_changes(
     if remaining.is_empty() {
         return Ok(out);
     }
-    visit_changes(&repo, |commit, diff| {
+    visit_changes(&repo, None, |commit, diff| {
         for path in diff
             .deltas()
             .flat_map(|delta| [delta.old_file().path(), delta.new_file().path()])
@@ -1048,6 +1441,75 @@ mod merge_tests {
         repo.reference(&format!("refs/remotes/origin/{branch}"), oid, true, "test")
             .unwrap();
     }
+    #[test]
+    fn pinned_sync_branch_refuses_to_commit_or_push_after_an_external_checkout() {
+        let dir = vault("original");
+        let repo = Repository::open(dir.path()).unwrap();
+        let original = branch_name(&repo).unwrap();
+        switch_sync_branch(dir.path(), &original, &Credentials::default()).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("another", &head, false).unwrap();
+        repo.set_head("refs/heads/another").unwrap();
+        fs::write(dir.path().join("note.md"), "unsynced").unwrap();
+
+        for action in ["pull", "push", "sync"] {
+            let error = run(dir.path(), action, &Credentials::default(), "unexpected").unwrap_err();
+            assert!(error
+                .message()
+                .contains(&format!("Git sync is set to {original}")));
+        }
+        let current = status(dir.path()).unwrap();
+        assert_eq!(current.branch.as_deref(), Some("another"));
+        assert_eq!(current.sync_branch.as_deref(), Some(original.as_str()));
+        assert_eq!(current.changed_files, vec!["note.md"]);
+        assert_eq!(repo.head().unwrap().target(), Some(head.id()));
+    }
+
+    #[test]
+    fn switching_to_another_branch_preserves_a_dirty_worktree() {
+        let dir = vault("initial note");
+        let repo = Repository::open(dir.path()).unwrap();
+        let original = branch_name(&repo).unwrap();
+        fs::write(dir.path().join("note.md"), "edit to keep").unwrap();
+
+        let error = switch_sync_branch(dir.path(), "another", &Credentials::default()).unwrap_err();
+        assert!(error.message().contains("Commit or sync the changes"));
+        assert_eq!(
+            status(dir.path()).unwrap().branch.as_deref(),
+            Some(original.as_str())
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("note.md")).unwrap(),
+            "edit to keep"
+        );
+    }
+
+    #[test]
+    fn staged_clone_leaves_existing_files_and_can_retry_after_a_partial_checkout() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("vault");
+        fs::create_dir(&dest).unwrap();
+        let partial = stage_clone(&dest, |checkout| {
+            fs::create_dir(checkout).map_err(io)?;
+            fs::write(checkout.join("partial.md"), "partial").map_err(io)?;
+            Err(fail("download interrupted"))
+        });
+        assert!(partial.is_err());
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+
+        stage_clone(&dest, |checkout| {
+            fs::create_dir(checkout).map_err(io)?;
+            fs::write(checkout.join("note.md"), "keep this").map_err(io)
+        })
+        .unwrap();
+        assert!(stage_clone(&dest, |_| panic!("nonempty destination must be rejected")).is_err());
+        assert_eq!(
+            fs::read_to_string(dest.join("note.md")).unwrap(),
+            "keep this"
+        );
+    }
+
     #[test]
     fn failed_first_sync_keeps_the_configured_branch_and_can_retry_with_a_corrected_branch() {
         let vault = tempfile::tempdir().unwrap();
@@ -1121,7 +1583,7 @@ mod merge_tests {
         let repo = Repository::open(local.path()).unwrap();
         let other = Repository::open(remote.path()).unwrap();
         track(&repo, &other);
-        merge_remote(&repo).unwrap();
+        merge_remote(&repo, None).unwrap();
         assert!(repo.index().unwrap().has_conflicts());
         let conflict = repo
             .index()
@@ -1153,7 +1615,7 @@ mod merge_tests {
         let repo = Repository::open(local.path()).unwrap();
         track(&repo, &other);
         fs::write(local.path().join("note.md"), "typed during fetch\n").unwrap();
-        assert!(merge_remote(&repo).is_err());
+        assert!(merge_remote(&repo, None).is_err());
         assert_eq!(
             fs::read_to_string(local.path().join("note.md")).unwrap(),
             "typed during fetch\n"
@@ -1171,7 +1633,7 @@ mod merge_tests {
         fs::remove_file(local.path().join("note.md")).unwrap();
         commit_all(&repo, "delete").unwrap();
         track(&repo, &other);
-        merge_remote(&repo).unwrap();
+        merge_remote(&repo, None).unwrap();
         assert!(repo.index().unwrap().has_conflicts());
         resolve(local.path(), "note.md", "ours").unwrap();
         assert!(!local.path().join("note.md").exists());

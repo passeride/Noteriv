@@ -3,21 +3,23 @@ import { GitProvider } from '@/types';
 import { getItem, setItem, KEYS } from './storage';
 import { getVaults } from './vault';
 import { quickSearch } from '@/lib/file-system';
+import { finishGitSyncActivity, showGitSyncProgress, startGitSyncActivity, type NativeGitProgress } from './git-sync-progress';
 import { refresh, type OAuthConfig, type OAuthToken, type OAuthIO } from '../../packages/git-client/oauth';
 
 export type SyncProvider = GitProvider;
 export interface NativeStatus {
   isRepo: boolean; branch: string | null; remote: string | null;
   inProgress: boolean; pulled: number; pushed: number;
+  syncBranch?: string | null;
   changes: number; changedFiles: string[]; conflicts: string[];
-  ahead: number; behind: number; mergePending: boolean;
+  ahead: number; behind: number; mergePending: boolean; historyPending?: boolean;
   sync: { lastSuccess: number | null; lastError: string | null };
 }
 export interface Credentials {
   origin?: string; username?: string; token?: string; sshPrivateKey?: string; sshPassphrase?: string; hostKeySha256?: string;
   oauth?: { config: OAuthConfig; token: OAuthToken };
 }
-export interface SyncResult { pulled: number; pushed: number; errors: string[]; conflicts?: string[] }
+export interface SyncResult { pulled: number; pushed: number; errors: string[]; conflicts?: string[]; historyPending?: boolean }
 export function detectProvider(remote: string, hint?: SyncProvider): SyncProvider | null {
   if (hint) return hint;
   let host = '';
@@ -77,12 +79,27 @@ export async function withEditor<T>(work: () => Promise<T>): Promise<T> {
   try { await hooks?.before(); prepared = true; return await work(); }
   finally { try { if (prepared) await hooks?.after(); } finally { editorBusy = false; } }
 }
+export interface RemoteBranches {
+  branches: string[];
+  defaultBranch: string | null;
+}
+export async function listSyncBranches(vault: { id: string; path: string }): Promise<RemoteBranches> {
+  const credentials = await vaultCredentials(vault.id, oauthIO);
+  return native<RemoteBranches>({ action: 'remoteBranches', dir: nativeDir(vault.path), credentials });
+}
+export async function switchSyncBranch(vault: { id: string; path: string }, branch: string): Promise<void> {
+  const credentials = await vaultCredentials(vault.id, oauthIO);
+  await withEditor(() => native({ action: 'switchBranch', dir: nativeDir(vault.path), credentials, branch }));
+}
 export function setOAuthIO(io: OAuthIO): void { oauthIO = io; }
 export function setSyncHooks(value: typeof hooks): void { hooks = value; }
 const running = new Set<string>();
-async function run(action: string, vaultPath: string, token: string, remote: string, branch?: string): Promise<SyncResult> {
+async function run(action: string, vaultPath: string, token: string, remote: string, branch?: string, manual = true): Promise<SyncResult> {
   if (running.has(vaultPath) || editorBusy) return { pulled: 0, pushed: 0, errors: ['Another sync is already running'] };
   running.add(vaultPath); editorBusy = true;
+  const progressId = startGitSyncActivity(vaultPath, manual);
+  let poll: ReturnType<typeof setInterval> | undefined;
+  let message = 'Git sync ended.';
   let started = false;
   try {
     await hooks?.before(); started = true;
@@ -107,18 +124,47 @@ async function run(action: string, vaultPath: string, token: string, remote: str
         await native({ action: 'remote', dir, remote });
       }
     }
-    const status = await native({ action, dir, credentials });
+    const module = (await import('../modules/noteriv-git')).default;
+    const readProgress = module.readProgress?.bind(module);
+    if (readProgress) {
+      poll = setInterval(() => {
+        try {
+          const value = JSON.parse(readProgress(progressId)).value as NativeGitProgress | null;
+          if (value) showGitSyncProgress(progressId, value);
+        } catch {
+          // Progress reporting can be unavailable while changing runtime.
+        }
+      }, 350);
+    }
+    const status = await native({ action, dir, credentials, progressId, quickStart: detectProvider(remote) === 'github' });
     if (status.pulled > 0) {
       quickSearch.invalidate(vaultPath);
       quickSearch.warm(vaultPath);
     }
-    return { pulled: status.pulled, pushed: status.pushed, conflicts: status.conflicts,
-      errors: status.conflicts.length ? [`Sync paused: ${status.conflicts.length} file(s) have conflicts. Resolve them in Settings.`] : [] };
-  } catch (error) { return { pulled: 0, pushed: 0, errors: [error instanceof Error ? error.message : String(error)] }; }
-  finally { try { if (started) await hooks?.after(); } finally { running.delete(vaultPath); editorBusy = false; } }
+    const errors = status.conflicts.length
+      ? [`Sync paused: ${status.conflicts.length} file(s) have conflicts. Resolve them in Settings.`] : [];
+    message = errors[0] ?? (status.historyPending
+      ? `Downloaded ${status.pulled} file(s). Sync again to download Git history.`
+      : status.pulled || status.pushed ? `Downloaded ${status.pulled}, uploaded ${status.pushed} file(s).` : 'Git is up to date.');
+    return { pulled: status.pulled, pushed: status.pushed, conflicts: status.conflicts, errors, historyPending: status.historyPending };
+  } catch (error) {
+    message = error instanceof Error ? error.message : String(error);
+    return { pulled: 0, pushed: 0, errors: [message] };
+  } finally {
+    clearInterval(poll);
+    try { if (started) await hooks?.after(); }
+    catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+      throw error;
+    } finally {
+      running.delete(vaultPath);
+      editorBusy = false;
+      finishGitSyncActivity(progressId, message);
+    }
+  }
 }
-export async function sync(v: string, t: string, r: string, b?: string, _hint?: SyncProvider): Promise<SyncResult> { return run('sync', v, t, r, b); }
-export async function pull(v: string, t: string, r: string, b?: string, _hint?: SyncProvider): Promise<SyncResult> { return run('pull', v, t, r, b); }
+export async function sync(v: string, t: string, r: string, b?: string, _hint?: SyncProvider, manual = true): Promise<SyncResult> { return run('sync', v, t, r, b, manual); }
+export async function pull(v: string, t: string, r: string, b?: string, _hint?: SyncProvider, manual = true): Promise<SyncResult> { return run('pull', v, t, r, b, manual); }
 export async function push(v: string, t: string, r: string, b?: string, _hint?: SyncProvider): Promise<SyncResult> { return run('push', v, t, r, b); }
 export async function freshClone(_v: string, _t: string, _r: string, _b?: string, _hint?: SyncProvider): Promise<SyncResult> {
   return { pulled: 0, pushed: 0, errors: ['Create a new vault to clone a fresh working copy. Existing notes are never deleted by sync.'] };

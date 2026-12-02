@@ -1,3 +1,4 @@
+import { makeGitSyncVisible } from '@/lib/git-sync-progress';
 import { pluginEvents, stopVaultPlugins } from '@/lib/plugin-events';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { AppSettings, Vault, WorkspaceState, FileEntry } from '@/types';
@@ -104,8 +105,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isDirty, setIsDirty] = useState(false);
   const autoSaveTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const hasPulledOnOpen = useRef(false);
-  // A sync downloads every note and can outlast the 5s tick; never run two at once.
+  // A sync can outlast a timer tick; never run two operations at once.
   const syncInFlight = useRef(false);
+  const activeGit = useRef<{ vaultId: string; action: GitAction; result: Promise<GitSync.SyncResult> } | null>(null);
   // The sync timers outlive renders, so they read the open folder through a ref.
   const fileReadRequest = useRef(0);
   const currentDirRef = useRef(currentDir);
@@ -238,15 +240,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!remote) return null;
     while (syncInFlight.current) {
       if (!wait) return null;
+      const active = activeGit.current;
+      if (active?.vaultId === target.id) {
+        makeGitSyncVisible(target.path);
+        if (active.action === 'sync' || action === 'pull') return active.result;
+      }
       await new Promise(resolve => setTimeout(resolve, 250));
     }
     if (vaultIdRef.current !== target.id) return null;
     syncInFlight.current = true;
+    const sync = action === 'pull' ? GitSync.pull : GitSync.sync;
+    const result = sync(target.path, '', remote, target.gitBranch || undefined, target.gitProvider, wait);
+    activeGit.current = { vaultId: target.id, action, result };
     try {
-      const token = await GitSync.getVaultToken(target.id);
-      const sync = action === 'pull' ? GitSync.pull : GitSync.sync;
-      return await sync(target.path, token ?? '', remote, target.gitBranch || undefined, target.gitProvider);
+      return await result;
     } finally {
+      activeGit.current = null;
       syncInFlight.current = false;
     }
   }, []);

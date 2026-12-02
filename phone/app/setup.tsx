@@ -274,7 +274,7 @@ export default function SetupScreen() {
                 color={colors.blue}
               />
             </View>
-            <Text style={[styles.title, { color: colors.textPrimary }]}>Welcome to Noteriv</Text>
+            <Text testID="noteriv-setup-welcome" style={[styles.title, { color: colors.textPrimary }]}>Welcome to Noteriv</Text>
             <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
               A beautiful markdown editor for your notes, ideas, and everything
               in between.

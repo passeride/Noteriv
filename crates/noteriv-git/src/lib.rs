@@ -63,6 +63,8 @@ pub struct Status {
     pub history_pending: bool,
     pub in_progress: bool,
     pub pulled: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pulled_paths: Option<Vec<String>>,
     pub pushed: usize,
     pub sync: SyncState,
 }
@@ -620,6 +622,7 @@ pub fn status(path: &Path) -> Result<Status> {
     Ok(Status {
         in_progress,
         pulled: 0,
+        pulled_paths: None,
         pushed: 0,
         is_repo: true,
         changes: changed_files.len(),
@@ -963,6 +966,7 @@ fn run_with_progress(
     scrub_legacy_urls(&repo)?;
     exclude_metadata(&repo)?;
     let mut pulled = 0;
+    let mut pulled_paths = None;
     let mut pushed = 0;
     let result = (|| {
         match action {
@@ -1019,10 +1023,23 @@ fn run_with_progress(
                         .and_then(|r| r.peel_to_tree().ok());
                     merge_remote(&repo, progress)?;
                     let after_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
-                    pulled = repo
-                        .diff_tree_to_tree(local_tree.as_ref(), after_tree.as_ref(), None)?
-                        .deltas()
-                        .len();
+                    let pull_diff =
+                        repo.diff_tree_to_tree(local_tree.as_ref(), after_tree.as_ref(), None)?;
+                    pulled = pull_diff.deltas().len();
+                    // Bound the payload for the initial checkout and unusually large pulls.
+                    if (1..=2048).contains(&pulled) {
+                        pulled_paths = pull_diff
+                            .deltas()
+                            .map(|delta| {
+                                let file = if delta.status() == git2::Delta::Deleted {
+                                    delta.old_file()
+                                } else {
+                                    delta.new_file()
+                                };
+                                file.path().and_then(Path::to_str).map(str::to_owned)
+                            })
+                            .collect::<Option<Vec<_>>>();
+                    }
                     pushed = repo
                         .diff_tree_to_tree(remote_tree.as_ref(), after_tree.as_ref(), None)?
                         .deltas()
@@ -1067,6 +1084,7 @@ fn run_with_progress(
     result.map_err(|error| network_error(error, creds))?;
     let mut result = status(path)?;
     result.pulled = pulled;
+    result.pulled_paths = pulled_paths;
     result.pushed = if action == "sync" && result.conflicts.is_empty() {
         pushed
     } else {

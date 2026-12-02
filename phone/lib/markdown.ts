@@ -526,12 +526,14 @@ export function parseBlocks(content: string): BlockNode[] {
 
 function createSegment(
   content: string,
+  starts: readonly number[],
   startLine: number,
   endLine: number,
   kind: LiveMarkdownSegmentKind,
   options: Partial<LiveMarkdownSegment> = {}
 ): LiveMarkdownSegment {
-  const { start, end } = lineRangeToOffsets(content, startLine, endLine);
+  const start = starts[startLine];
+  const end = endLine + 1 < starts.length ? starts[endLine + 1] - 1 : content.length;
   return {
     id: `${kind}:${startLine}:${endLine}`,
     kind,
@@ -558,6 +560,7 @@ function classifySimpleLine(line: string): LiveMarkdownSimpleKind {
 
 export function segmentLiveMarkdown(content: string): LiveMarkdownSegment[] {
   const lines = splitLines(content);
+  const starts = getLineStartOffsets(content);
   const segments: LiveMarkdownSegment[] = [];
   let i = 0;
 
@@ -587,7 +590,7 @@ export function segmentLiveMarkdown(content: string): LiveMarkdownSegment[] {
       }
       if (j < lines.length) {
         segments.push(
-          createSegment(content, i, j, 'raw_block', {
+          createSegment(content, starts, i, j, 'raw_block', {
             rawBlockKind: 'frontmatter',
             supportsLiveRender: false,
           })
@@ -604,7 +607,7 @@ export function segmentLiveMarkdown(content: string): LiveMarkdownSegment[] {
       }
       const endLine = j < lines.length ? j : lines.length - 1;
       segments.push(
-        createSegment(content, i, endLine, 'raw_block', {
+        createSegment(content, starts, i, endLine, 'raw_block', {
           rawBlockKind: 'code_block',
           supportsLiveRender: false,
         })
@@ -620,7 +623,7 @@ export function segmentLiveMarkdown(content: string): LiveMarkdownSegment[] {
       }
       const endLine = j < lines.length ? j : lines.length - 1;
       segments.push(
-        createSegment(content, i, endLine, 'raw_block', {
+        createSegment(content, starts, i, endLine, 'raw_block', {
           rawBlockKind: 'math_block',
           supportsLiveRender: false,
         })
@@ -635,7 +638,7 @@ export function segmentLiveMarkdown(content: string): LiveMarkdownSegment[] {
         j++;
       }
       segments.push(
-        createSegment(content, i, j - 1, 'raw_block', {
+        createSegment(content, starts, i, j - 1, 'raw_block', {
           rawBlockKind: 'table',
           supportsLiveRender: false,
         })
@@ -650,7 +653,7 @@ export function segmentLiveMarkdown(content: string): LiveMarkdownSegment[] {
         j++;
       }
       segments.push(
-        createSegment(content, i, j - 1, 'raw_block', {
+        createSegment(content, starts, i, j - 1, 'raw_block', {
           rawBlockKind: 'callout',
           supportsLiveRender: false,
         })
@@ -661,7 +664,7 @@ export function segmentLiveMarkdown(content: string): LiveMarkdownSegment[] {
 
     if (line.trim().match(/^!\[\[(.+?)\]\]$/)) {
       segments.push(
-        createSegment(content, i, i, 'raw_block', {
+        createSegment(content, starts, i, i, 'raw_block', {
           rawBlockKind: 'embed',
           supportsLiveRender: false,
         })
@@ -672,7 +675,7 @@ export function segmentLiveMarkdown(content: string): LiveMarkdownSegment[] {
 
     if (/^\[\^(\w+)\]:\s*(.+)$/.test(line)) {
       segments.push(
-        createSegment(content, i, i, 'raw_block', {
+        createSegment(content, starts, i, i, 'raw_block', {
           rawBlockKind: 'footnote_def',
           supportsLiveRender: false,
         })
@@ -683,7 +686,7 @@ export function segmentLiveMarkdown(content: string): LiveMarkdownSegment[] {
 
     const simpleKind = classifySimpleLine(line);
     segments.push(
-      createSegment(content, i, i, 'simple_line', {
+      createSegment(content, starts, i, i, 'simple_line', {
         simpleKind,
         supportsLiveRender: true,
       })

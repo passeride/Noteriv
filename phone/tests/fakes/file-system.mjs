@@ -78,7 +78,7 @@ export function readDir() {
   return [];
 }
 
-export const quickSearch = { reset() {}, warm() {}, invalidate() {} };
+export const quickSearch = { reset() {}, warm() {}, invalidate() {}, invalidatePaths() {} };
 // ── What WebDAV sync uses ──
 
 export function dirExists(dirUri) {

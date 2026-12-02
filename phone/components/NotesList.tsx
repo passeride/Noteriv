@@ -41,7 +41,7 @@ function NoteIcon({ path, symbol, color }: { path: string; symbol?: string; colo
   const { colors } = useTheme();
   const [metadata, setMetadata] = useState<{ path: string; symbol: string }>();
   useEffect(() => {
-    if (!/\.(md|markdown)$/i.test(path)) return;
+    if (symbol || !/\.(md|markdown)$/i.test(path)) return;
     let active = true;
     void readFile(path).then(content => {
       if (!active || !content) return;
@@ -49,7 +49,7 @@ function NoteIcon({ path, symbol, color }: { path: string; symbol?: string; colo
       setMetadata(typeof icon === 'string' && icon.trim() ? { path, symbol: icon.trim() } : undefined);
     });
     return () => { active = false; };
-  }, [path]);
+  }, [path, symbol]);
   const kind = filePreviewKind(path);
   const resolved = symbol ?? (metadata?.path === path ? metadata.symbol : undefined);
   return <View style={[styles.fileIcon, { backgroundColor: resolved ? (color ?? ICON_COLORS[0]) + '38' : colors.bgTertiary }]}>

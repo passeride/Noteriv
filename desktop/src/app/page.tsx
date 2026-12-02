@@ -592,10 +592,12 @@ function Home() {
   // Workspace persistence
   // ============================================================
 
+  // The layout depends on the order of the paths, not on edits to their contents.
+  const openTabPaths = JSON.stringify(tabs.map((tab) => tab.filePath));
   const saveWorkspace = useCallback(async () => {
-    if (!window.electronAPI || !activeVault) return;
+    if (!window.electronAPI || !activeVaultPath) return;
     const state: WorkspaceState = {
-      openTabs: tabs.map((t) => t.filePath),
+      openTabs: JSON.parse(openTabPaths) as string[],
       activeTab,
       expandedFolders,
       sidebarCollapsed: manualSidebarCollapsedRef.current,
@@ -605,8 +607,8 @@ function Home() {
       fileViewModes,
       pinnedTabs: Array.from(pinnedTabs),
     };
-    await window.electronAPI.saveWorkspace(activeVault.path, state);
-  }, [activeVault, tabs, activeTab, expandedFolders, sidebarCollapsed, sidebarWidth, viewMode, fileOrder, fileViewModes, pinnedTabs]);
+    await window.electronAPI.saveWorkspace(activeVaultPath, state);
+  }, [activeVaultPath, openTabPaths, activeTab, expandedFolders, sidebarCollapsed, sidebarWidth, viewMode, fileOrder, fileViewModes, pinnedTabs]);
 
   // Debounced workspace save
   const debounceSaveWorkspace = useCallback(() => {
@@ -617,7 +619,7 @@ function Home() {
   // Save workspace when state changes
   useEffect(() => {
     if (appState === "app") debounceSaveWorkspace();
-  }, [appState, tabs.length, activeTab, expandedFolders, sidebarCollapsed, sidebarWidth, viewMode, fileOrder, fileViewModes, pinnedTabs, debounceSaveWorkspace]);
+  }, [appState, debounceSaveWorkspace]);
 
   /** Open tabs for a list of files, reading the notes among them. A file that is gone is left out. */
   const readTabs = useCallback(async (paths: string[]): Promise<TabState[]> => {
@@ -1801,7 +1803,7 @@ function Home() {
   const handleAnalyzeSidebarNote = useCallback(async (filePath: string) => {
     if (!activeVault || !window.electronAPI) return;
     const normalizedPath = pathIdentity(filePath, platform);
-    const openTab = tabs.find((tab) => (
+    const openTab = tabsRef.current.find((tab) => (
       !tab.kind && pathIdentity(tab.filePath, platform) === normalizedPath
     ));
     const noteContent = openTab?.content ?? await window.electronAPI.readFile(filePath);
@@ -1813,7 +1815,7 @@ function Home() {
       sourceVaultId: activeVault.id,
       sourcePath: relativePathFromVault(activeVault.path, filePath) || undefined,
     });
-  }, [activeVault, openKnowledgeIngest, platform, tabs]);
+  }, [activeVault, openKnowledgeIngest, platform]);
 
   const isKnowledgeTargetDirty = useCallback((absolutePath: string) => {
     const normalizedTarget = pathIdentity(absolutePath, platform);
@@ -3071,6 +3073,14 @@ function Home() {
   // Render
   // ============================================================
 
+  const recoverDeletedFromSidebar = useCallback(() => setShowGitRecovery(true), []);
+  const openFileHistoryFromSidebar = useCallback((path: string) => {
+    void openFile(path).then(() => setShowNoteHistory(true));
+  }, [openFile]);
+  const toggleSidebarBookmark = useCallback((path: string, isDirectory: boolean) => {
+    setBookmarks((bookmarks) => toggleBookmarkItem(bookmarks, isDirectory ? "folder" : "file", path));
+  }, []);
+
   if (appState === "loading") {
     return (
       <div className="flex items-center justify-center h-screen bg-[var(--bg-primary)]">
@@ -3250,8 +3260,8 @@ function Home() {
           <Sidebar
             decorationFor={decorationFor}
             onEditDecoration={editDecoration}
-            onRecoverDeleted={() => setShowGitRecovery(true)}
-            onFileHistory={(path) => { void openFile(path).then(() => setShowNoteHistory(true)); }}
+            onRecoverDeleted={recoverDeletedFromSidebar}
+            onFileHistory={openFileHistoryFromSidebar}
             vault={activeVault}
             currentFile={activeTab}
             onFileSelect={openFile}
@@ -3272,9 +3282,7 @@ function Home() {
             onTrashFile={handleTrashFileFromSidebar}
             onAnalyzeNote={handleAnalyzeSidebarNote}
             renamePath={renamePath}
-            onToggleBookmark={(path, isDirectory) =>
-              setBookmarks((b) => toggleBookmarkItem(b, isDirectory ? "folder" : "file", path))
-            }
+            onToggleBookmark={toggleSidebarBookmark}
             deletedFiles={settings.deletedFiles}
             fileSort={settings.fileSort}
             onFileSortChange={changeFileSort}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -8,19 +8,26 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/context/ThemeContext';
 import { useApp } from '@/context/AppContext';
 import {
   buildCalendarMonth,
+  generateMonthGrid,
   getWeekdayHeaders,
   formatDate,
   extractTasks,
   extractFrontmatterDue,
-  CalendarMonth,
+  type TaskItem,
 } from '@/lib/calendar-utils';
-import { listAllMarkdownFiles, readFile, writeFile, fileExists, createDir } from '@/lib/file-system';
+import { listAllMarkdownFiles, readFile, writeFile, fileExists } from '@/lib/file-system';
+import { native, nativeDir } from '@/lib/provider-sync';
+import {
+  calendarActivityRange, calendarNoteName, notesUpdatedByDay, readCalendarAgenda,
+  type CalendarGitStatus, type CalendarNote,
+} from '../../packages/git-client/calendar-activity';
+import type { PathActivity } from '../../packages/git-client/path-history';
 import { Directory } from 'expo-file-system';
 
 const MONTH_NAMES = [
@@ -36,67 +43,91 @@ export default function CalendarScreen() {
   const today = new Date();
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth());
-  const [calData, setCalData] = useState<CalendarMonth | null>(null);
+  const vaultPath = vault?.path;
+  const [selectedDate, setSelectedDate] = useState(formatDate(today));
+  const [files, setFiles] = useState<CalendarNote[]>([]);
+  const [gitStatus, setGitStatus] = useState<CalendarGitStatus | null>();
+  const [history, setHistory] = useState<PathActivity[]>([]);
+  const [agenda, setAgenda] = useState(() => ({
+    daily: new Map<string, string>(),
+    notes: new Map<string, Map<string, CalendarNote>>(),
+    tasks: new Map<string, TaskItem[]>(),
+    dueCounts: new Map<string, number>(),
+  }));
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async () => {
-    if (!vault) return;
+  useFocusEffect(useCallback(() => {
+    if (!vaultPath) { setLoading(false); return; }
+    let live = true;
     setLoading(true);
-
-    const files = await listAllMarkdownFiles(vault.path);
-    const dailyNotes = new Map<string, string>();
-    const tasksByDate = new Map<string, number>();
-
-    for (const file of files) {
-      if (/^\d{4}-\d{2}-\d{2}$/.test(file.fileName)) {
-        dailyNotes.set(file.fileName, file.filePath);
+    setGitStatus(undefined);
+    setHistory([]);
+    async function load(path: string) {
+      const files = await listAllMarkdownFiles(path, true);
+      if (!live) return;
+      const data = await readCalendarAgenda(files, readFile, extractTasks, extractFrontmatterDue, false, () => live);
+      if (live) {
+        setFiles(files);
+        setAgenda(data);
       }
     }
-
-    for (const file of files) {
-      const content = await readFile(file.filePath);
-      if (!content) continue;
-      const tasks = extractTasks(content, file.filePath);
-      for (const task of tasks) {
-        if (task.dueDate && !task.completed) {
-          tasksByDate.set(task.dueDate, (tasksByDate.get(task.dueDate) || 0) + 1);
-        }
-      }
-      const fmDue = extractFrontmatterDue(content);
-      if (fmDue) {
-        tasksByDate.set(fmDue, (tasksByDate.get(fmDue) || 0) + 1);
-      }
+    if (vaultPath.startsWith('file://')) {
+      void native<CalendarGitStatus>({ action: 'status', dir: nativeDir(vaultPath) })
+        .then(status => { if (live) setGitStatus(status); })
+        .catch(() => { if (live) setGitStatus(null); });
+    } else {
+      setGitStatus(null);
     }
+    void load(vaultPath).catch(() => {}).finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [vaultPath]));
 
-    setCalData(buildCalendarMonth(year, month, dailyNotes, tasksByDate, new Map()));
-    setLoading(false);
-  }, [vault, year, month]);
+  const visibleDays = useMemo(() => generateMonthGrid(year, month), [year, month]);
+  useEffect(() => {
+    if (!gitStatus?.isRepo || !vaultPath) return;
+    let live = true;
+    void native<PathActivity[]>({
+      action: 'pathActivity', dir: nativeDir(vaultPath), ...calendarActivityRange(visibleDays),
+    }).then(activity => { if (live) setHistory(activity); })
+      .catch(() => { if (live) setHistory([]); });
+    return () => { live = false; };
+  }, [vaultPath, visibleDays, gitStatus]);
 
-  useEffect(() => { load(); }, [load]);
+  const updated = useMemo(() => gitStatus === undefined ? new Map<string, CalendarNote[]>() : notesUpdatedByDay(files, history, gitStatus, visibleDays),
+    [files, history, gitStatus, visibleDays]);
+  const calData = useMemo(() => buildCalendarMonth(year, month, agenda.daily, agenda.dueCounts, new Map()),
+    [year, month, agenda]);
+  const placedNotes = agenda.notes.get(selectedDate);
+  const selectedTasks = agenda.tasks.get(selectedDate) ?? [];
+  const selectedUpdates = (updated.get(selectedDate) ?? []).filter(note => !placedNotes?.has(note.filePath));
 
   const prevMonth = () => {
-    if (month === 0) { setYear((y) => y - 1); setMonth(11); }
-    else setMonth((m) => m - 1);
+    const previous = new Date(year, month - 1, 1);
+    setYear(previous.getFullYear());
+    setMonth(previous.getMonth());
+    setSelectedDate(formatDate(previous));
   };
 
   const nextMonth = () => {
-    if (month === 11) { setYear((y) => y + 1); setMonth(0); }
-    else setMonth((m) => m + 1);
+    const next = new Date(year, month + 1, 1);
+    setYear(next.getFullYear());
+    setMonth(next.getMonth());
+    setSelectedDate(formatDate(next));
   };
 
   const goToToday = () => {
     setYear(today.getFullYear());
     setMonth(today.getMonth());
+    setSelectedDate(formatDate(today));
   };
 
-  const handleDayPress = useCallback(async (day: CalendarMonth['days'][0]) => {
-    if (!vault || !day.isCurrentMonth) return;
-    if (day.hasDailyNote && day.dailyNotePath) {
-      router.push({ pathname: '/editor', params: { path: day.dailyNotePath } });
-      return;
-    }
-    const base = vault.path.replace(/\/$/, '');
-    const dateStr = formatDate(day.date);
+  const openNote = (path: string) => router.push({ pathname: '/editor', params: { path } });
+  const openDailyNote = () => {
+    if (!vaultPath) return;
+    const existing = agenda.daily.get(selectedDate);
+    if (existing) { openNote(existing); return; }
+    const base = vaultPath.replace(/\/$/, '');
+    const dateStr = selectedDate;
     const fileName = `${dateStr}.md`;
     let notePath = `${base}/${fileName}`;
     const dailyDir = `${base}/DailyNotes`;
@@ -104,12 +135,12 @@ export default function CalendarScreen() {
       const dir = new Directory(dailyDir);
       if (dir.exists) notePath = `${dailyDir}/${fileName}`;
     } catch {}
-    const title = day.date.toLocaleDateString('en-US', {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const title = new Date(y, m - 1, d).toLocaleDateString('en-US', {
       weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
     });
-    writeFile(notePath, `# ${title}\n\n`);
-    router.push({ pathname: '/editor', params: { path: notePath } });
-  }, [vault, router]);
+    if (fileExists(notePath) || writeFile(notePath, `# ${title}\n\n`)) openNote(notePath);
+  };
 
   const headers = getWeekdayHeaders(false);
 
@@ -147,36 +178,53 @@ export default function CalendarScreen() {
             ))}
           </View>
           <View style={styles.grid}>
-            {calData?.days.map((day, i) => (
-              <TouchableOpacity
-                key={i}
-                style={[
-                  styles.dayCell,
-                  day.isToday && { backgroundColor: colors.accent + '20' },
-                  !day.isCurrentMonth && styles.dayCellOtherMonth,
-                ]}
-                onPress={() => handleDayPress(day)}
-                activeOpacity={0.7}
-              >
-                <Text
+            {calData.days.map((day) => {
+              const date = formatDate(day.date);
+              const placed = agenda.notes.get(date);
+              const updates = (updated.get(date) ?? []).filter(note => !placed?.has(note.filePath));
+              return (
+                <TouchableOpacity
+                  key={date}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${date}${updates.length ? `, ${updates.length} updated notes` : ''}`}
+                  accessibilityState={{ selected: date === selectedDate }}
                   style={[
-                    styles.dayNum,
-                    { color: day.isCurrentMonth ? colors.textPrimary : colors.textMuted },
-                    day.isToday && { color: colors.accent, fontWeight: '700' },
+                    styles.dayCell,
+                    day.isToday && { backgroundColor: colors.accent + '20' },
+                    !day.isCurrentMonth && styles.dayCellOtherMonth,
+                    date === selectedDate && { borderColor: colors.accent, borderWidth: 1 },
                   ]}
+                  onPress={() => setSelectedDate(date)}
+                  activeOpacity={0.7}
                 >
-                  {day.dayOfMonth}
-                </Text>
-                <View style={styles.dotRow}>
-                  {day.hasDailyNote && (
-                    <View style={[styles.dot, { backgroundColor: colors.accent }]} />
+                  <Text
+                    style={[
+                      styles.dayNum,
+                      { color: day.isCurrentMonth ? colors.textPrimary : colors.textMuted },
+                      day.isToday && { color: colors.accent, fontWeight: '700' },
+                    ]}
+                  >
+                    {day.dayOfMonth}
+                  </Text>
+                  <View style={styles.dotRow}>
+                    {day.hasDailyNote && (
+                      <View style={[styles.dot, { backgroundColor: colors.accent }]} />
+                    )}
+                    {day.taskCount > 0 && (
+                      <View style={[styles.dot, { backgroundColor: colors.yellow }]} />
+                    )}
+                  </View>
+                  {!!updates.length && (
+                    <View style={styles.dayUpdates}>
+                      <Text numberOfLines={1} style={[styles.updatePreview, { color: colors.textMuted }]}>
+                        {calendarNoteName(updates[0].relativePath)}
+                      </Text>
+                      {updates.length > 1 && <Text style={[styles.updateCount, { color: colors.textMuted }]}>+{updates.length - 1}</Text>}
+                    </View>
                   )}
-                  {day.taskCount > 0 && (
-                    <View style={[styles.dot, { backgroundColor: colors.yellow }]} />
-                  )}
-                </View>
-              </TouchableOpacity>
-            ))}
+                </TouchableOpacity>
+              );
+            })}
           </View>
 
           <View style={[styles.legend, { borderTopColor: colors.border }]}>
@@ -189,6 +237,40 @@ export default function CalendarScreen() {
               <Text style={[styles.legendText, { color: colors.textSecondary }]}>Due tasks</Text>
             </View>
           </View>
+
+          {vaultPath && (
+            <View style={[styles.dayDetails, { borderTopColor: colors.border }]}>
+              <View style={styles.detailHeader}>
+                <Text style={[styles.detailTitle, { color: colors.textPrimary }]}>{selectedDate}</Text>
+                <TouchableOpacity accessibilityRole="button" onPress={openDailyNote}>
+                  <Text style={{ color: colors.accent }}>
+                    {agenda.daily.has(selectedDate) ? 'Open daily note' : 'Create daily note'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {!!placedNotes?.size && [...placedNotes.values()].map(note => (
+                <TouchableOpacity key={note.filePath} accessibilityRole="button" onPress={() => openNote(note.filePath)} style={styles.detailRow}>
+                  <Text style={{ color: colors.accent }}>{calendarNoteName(note.relativePath)}</Text>
+                </TouchableOpacity>
+              ))}
+              {selectedTasks.map(task => (
+                <TouchableOpacity key={`${task.filePath}:${task.line}`} accessibilityRole="button" onPress={() => openNote(task.filePath)} style={styles.detailRow}>
+                  <Text style={{ color: colors.textPrimary }}><Text style={{ color: colors.yellow }}>○  </Text>{task.text}</Text>
+                </TouchableOpacity>
+              ))}
+              {!!selectedUpdates.length && (
+                <View style={styles.updatedSection}>
+                  <Text accessibilityRole="header" style={[styles.detailTitle, { color: colors.textMuted }]}>Updated notes</Text>
+                  {selectedUpdates.map(note => (
+                    <TouchableOpacity key={note.filePath} accessibilityRole="button" accessibilityLabel={note.relativePath}
+                      onPress={() => openNote(note.filePath)} style={styles.detailRow}>
+                      <Text style={{ color: colors.textMuted }}>{calendarNoteName(note.relativePath)}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+            </View>
+          )}
         </ScrollView>
       )}
     </SafeAreaView>
@@ -236,6 +318,14 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     paddingVertical: 4,
   },
+  dayUpdates: { flexDirection: 'row', maxWidth: '100%', gap: 1, paddingHorizontal: 2 },
+  updatePreview: { fontSize: 9, flexShrink: 1 },
+  updateCount: { fontSize: 9 },
+  dayDetails: { marginHorizontal: 12, paddingTop: 10, borderTopWidth: 1 },
+  detailHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 },
+  detailTitle: { fontSize: 13, fontWeight: '600' },
+  detailRow: { paddingVertical: 6 },
+  updatedSection: { marginTop: 8 },
   dayCellOtherMonth: { opacity: 0.35 },
   dayNum: { fontSize: 15 },
   dotRow: {

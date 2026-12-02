@@ -3,11 +3,17 @@ import { AppSettings } from '@/types';
 import { getItem, setItem, KEYS } from './storage';
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  handwritingLanguage: 'no',
+  booxEink: true,
+  booxPen: true,
   autoSaveInterval: 30,
   spellCheck: true,
   accentColor: '#89b4fa',
   fontSize: 16,
   wordWrap: true,
+  livePreviewReplacement: 'off',
+  fileDrawerBreadcrumbs: false,
+  fileDrawerOpening: 'current',
   lineHeight: 1.6,
   editorFont: 'monospace',
   tabSize: 4,

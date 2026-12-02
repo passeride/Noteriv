@@ -23,6 +23,10 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
   const [repos, setRepos] = useState<GitHubRepo[]>([]);
   const [loadingRepos, setLoadingRepos] = useState(false);
   const [selectedRepo, setSelectedRepo] = useState<GitHubRepo | null>(null);
+  const [cloneBranches, setCloneBranches] = useState<GitRemoteBranches | null>(null);
+  const [cloneBranch, setCloneBranch] = useState("");
+  const [branchError, setBranchError] = useState("");
+  const [branchReload, setBranchReload] = useState(0);
   const [createNewRepo, setCreateNewRepo] = useState(false);
   const [newRepoName, setNewRepoName] = useState("");
   const [newRepoPrivate, setNewRepoPrivate] = useState(true);
@@ -35,6 +39,27 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
       setNewRepoName(vaultName.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-"));
     }
   }, [vaultName, newRepoName]);
+
+  useEffect(() => {
+    if (!selectedRepo || !ghUser?.valid || !window.electronAPI) return;
+    let cancelled = false;
+    window.electronAPI.gitHubBranches(selectedRepo.cloneUrl, ghUser.username ?? "", token.trim())
+      .then((result) => {
+        if (cancelled) return;
+        setCloneBranches(result);
+        setCloneBranch(result.defaultBranch ?? "");
+      })
+      .catch((err) => {
+        if (!cancelled) setBranchError(err instanceof Error ? err.message : String(err));
+      });
+    return () => { cancelled = true; };
+  }, [selectedRepo, ghUser, token, branchReload]);
+
+  const resetCloneBranches = () => {
+    setCloneBranches(null);
+    setCloneBranch("");
+    setBranchError("");
+  };
 
   const handlePickFolder = async () => {
     if (!window.electronAPI) return;
@@ -61,6 +86,7 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to validate token");
     } finally {
+      setLoadingRepos(false);
       setValidating(false);
     }
   };
@@ -75,18 +101,21 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
       let gitRemote: string | undefined;
       const folderName = vaultName.replace(/[^a-zA-Z0-9-_ ]/g, "").replace(/\s+/g, "-");
       if (enableGit && ghUser?.valid && token) {
-        if (createNewRepo && newRepoName) {
+        if (setupType !== "clone" && createNewRepo && newRepoName) {
           const repo = await window.electronAPI.authCreateRepo(token.trim(), newRepoName, newRepoPrivate, `Notes vault: ${vaultName}`);
           gitRemote = repo.cloneUrl;
         } else if (selectedRepo) {
           gitRemote = selectedRepo.cloneUrl;
         }
       }
-      if (setupType === "clone" && gitRemote) {
-        finalPath = vaultPath ? `${vaultPath}/${folderName}` : `${getDefaultBase()}/${folderName}`;
-        const vault = await window.electronAPI.createVault({ name: vaultName, vaultPath: finalPath, gitRemote, autoSync });
-        await window.electronAPI.authSaveToken(vault.id, token.trim());
-        await window.electronAPI.gitClone(gitRemote, finalPath, vault.id);
+      if (setupType === "clone") {
+        if (!gitRemote) throw new Error("Choose a GitHub repository to clone.");
+        const { vault, credentialWarning } = await window.electronAPI.cloneGitHubVault({
+          name: vaultName.trim(), parent: vaultPath || undefined, folder: folderName,
+          remote: gitRemote, username: ghUser?.username ?? "", token: token.trim(), autoSync,
+          branch: cloneBranch || undefined,
+        });
+        if (credentialWarning) window.alert(`Vault cloned. To enable Git sync, save the token again in Settings. ${credentialWarning}`);
         onComplete(vault);
         return;
       }
@@ -97,16 +126,23 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
       const vault = await window.electronAPI.createVault({ name: vaultName, vaultPath: finalPath, gitRemote, autoSync: enableGit ? autoSync : false });
       if (enableGit && token.trim()) await window.electronAPI.authSaveToken(vault.id, token.trim());
       if (enableGit) {
-        await window.electronAPI.gitInit(finalPath);
+        await window.electronAPI.gitInit(vault.path);
         if (gitRemote) {
-          await window.electronAPI.gitSetRemote(finalPath, gitRemote);
-          try { await window.electronAPI.gitSync(finalPath, "Initial commit from Noteriv", vault.id); } catch { /* ok */ }
+          await window.electronAPI.gitSetRemote(vault.path, gitRemote);
+          const prepared = cloneBranch && await window.electronAPI.gitNative<GitStatus>(
+            { action: "prepareSyncBranch", dir: vault.path, branch: cloneBranch }, vault.id,
+          );
+          if (prepared && prepared.branch !== cloneBranch) {
+            window.alert(`Sync branch set to ${cloneBranch}. Switch to it in Settings → Sync → Status to start syncing.`);
+          } else {
+            try { await window.electronAPI.gitSync(vault.path, "Initial commit from Noteriv", vault.id); } catch { /* ok */ }
+          }
         }
       }
       onComplete(vault);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to create vault");
-      setStep("github-auth");
+      setError(typeof err === "string" ? err : err instanceof Error ? err.message : "Failed to create vault");
+      setStep(setupType === "clone" || selectedRepo || createNewRepo ? "github-repo" : "github-auth");
       setCreating(false);
     }
   };
@@ -115,6 +151,9 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
     return process.platform === "win32" ? `${process.env.USERPROFILE || "C:\\Users\\user"}\\Noteriv` : `${process.env.HOME || "~"}/Noteriv`;
   }
 
+  const canUseRepo = selectedRepo
+    ? Boolean(cloneBranches && (cloneBranch || !cloneBranches.branches.length))
+    : setupType !== "clone" && createNewRepo && Boolean(newRepoName.trim());
   const canProceedFromName = vaultName.trim().length > 0;
   const canProceedFromLocation = setupType === "new" || setupType === "clone" || vaultPath.length > 0;
   const stepOrder: Step[] = ["welcome", "name", "location", "github-auth", "github-repo", "creating"];
@@ -309,7 +348,7 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
                           <div style={{ fontSize: 13, fontWeight: 500, color: "var(--text-primary)" }}>{ghUser.name || ghUser.username}</div>
                           <div style={{ fontSize: 11, color: "var(--green)" }}>@{ghUser.username}</div>
                         </div>
-                        <button style={{ background: "none", border: "none", color: "var(--text-muted)", fontSize: 11, cursor: "pointer" }} onClick={() => { setGhUser(null); setToken(""); }}>Disconnect</button>
+                        <button style={{ background: "none", border: "none", color: "var(--text-muted)", fontSize: 11, cursor: "pointer" }} onClick={() => { setGhUser(null); setToken(""); setRepos([]); setSelectedRepo(null); resetCloneBranches(); }}>Disconnect</button>
                       </div>
                     ) : (
                       <>
@@ -339,7 +378,7 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
                       </label>
                     )}
 
-                    {error && <div style={S.error}>{error}</div>}
+                    {error && <div role="alert" style={S.error}>{error}</div>}
 
                     <div style={S.nav}>
                       <button style={S.back} onClick={() => { if (setupType !== "clone" && !ghUser?.valid) setEnableGit(false); else setStep("location"); }}>Back</button>
@@ -359,16 +398,16 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
               <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
                 <div>
                   <h2 style={S.h2}>{setupType === "clone" ? "Pick a repo" : "Choose a repo"}</h2>
-                  <p style={S.p}>Select an existing repo or create a new one.</p>
+                  <p style={S.p}>{setupType === "clone" ? "Select the repository containing your vault." : "Select an existing repo or create a new one."}</p>
                 </div>
 
-                <button style={{ ...optionStyle("var(--accent)"), ...(createNewRepo ? { borderColor: "var(--accent)", background: "color-mix(in srgb, var(--accent) 5%, transparent)" } : {}) }}
-                  onClick={() => { setCreateNewRepo(true); setSelectedRepo(null); }}>
+                {setupType !== "clone" && <button style={{ ...optionStyle("var(--accent)"), ...(createNewRepo ? { borderColor: "var(--accent)", background: "color-mix(in srgb, var(--accent) 5%, transparent)" } : {}) }}
+                  onClick={() => { setCreateNewRepo(true); setSelectedRepo(null); resetCloneBranches(); }}>
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="var(--accent)" strokeWidth="1.8" strokeLinecap="round" /></svg>
                   <span style={{ fontSize: 13, fontWeight: 560, color: "var(--text-primary)" }}>Create new repo</span>
-                </button>
+                </button>}
 
-                {createNewRepo && (
+                {setupType !== "clone" && createNewRepo && (
                   <div style={{ paddingLeft: 20, display: "flex", flexDirection: "column", gap: 8 }}>
                     <input type="text" value={newRepoName} onChange={(e) => setNewRepoName(e.target.value.replace(/[^a-zA-Z0-9-_.]/g, "-"))} placeholder="my-notes"
                       style={{ ...S.input, fontFamily: "'JetBrains Mono', monospace", fontSize: 13, padding: "10px 14px" }}
@@ -384,7 +423,14 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
                   {loadingRepos ? (
                     <div style={{ display: "flex", justifyContent: "center", padding: 20 }}><div style={{ width: 18, height: 18, border: "2px solid var(--accent)", borderTopColor: "transparent", borderRadius: "50%", animation: "spin 0.6s linear infinite" }} /></div>
                   ) : repos.map((repo) => (
-                    <button key={repo.fullName} onClick={() => { setSelectedRepo(repo); setCreateNewRepo(false); }}
+                    <button key={repo.fullName} onClick={() => {
+                      if (selectedRepo?.fullName !== repo.fullName) {
+                        setSelectedRepo(repo);
+                        resetCloneBranches();
+                        setError("");
+                      }
+                      setCreateNewRepo(false);
+                    }}
                       style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "8px 12px", background: selectedRepo?.fullName === repo.fullName ? "color-mix(in srgb, var(--accent) 6%, transparent)" : "transparent", border: selectedRepo?.fullName === repo.fullName ? "1px solid color-mix(in srgb, var(--accent) 30%, transparent)" : "1px solid transparent", borderRadius: 10, cursor: "pointer", textAlign: "left" as const, transition: "all 0.15s" }}>
                       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" style={{ color: "var(--text-muted)", flexShrink: 0 }}><path d="M2 3h12v10H2V3z" stroke="currentColor" strokeWidth="1.2" /></svg>
                       <div style={{ flex: 1, minWidth: 0 }}>
@@ -396,12 +442,37 @@ export default function SetupWizard({ onComplete }: SetupWizardProps) {
                   ))}
                 </div>
 
-                {error && <div style={S.error}>{error}</div>}
+                {selectedRepo && (
+                  branchError ? (
+                    <div>
+                      <div role="alert" style={S.error}>{branchError}</div>
+                      <button style={S.back} onClick={() => {
+                        resetCloneBranches();
+                        setBranchReload(value => value + 1);
+                      }}>Retry loading branches</button>
+                    </div>
+                  ) : !cloneBranches ? (
+                    <div role="status" style={S.p}>Loading branches…</div>
+                  ) : cloneBranches.branches.length ? (
+                    <label style={{ display: "grid", gap: 6 }}>
+                      <span style={S.p}>Sync branch</span>
+                      <select className="st-select" value={cloneBranch} onChange={e => setCloneBranch(e.target.value)}>
+                        <option value="" disabled>Choose a branch</option>
+                        {cloneBranches.branches.map(branch => (
+                          <option key={branch} value={branch}>
+                            {branch}{branch === cloneBranches.defaultBranch ? " (repository default)" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : <p style={S.p}>This repository has no branches yet.</p>
+                )}
+                {error && <div role="alert" style={S.error}>{error}</div>}
 
                 <div style={S.nav}>
                   <button style={S.back} onClick={() => setStep("github-auth")}>Back</button>
-                  <button style={{ ...S.next, ...(creating || (!createNewRepo && !selectedRepo) || (createNewRepo && !newRepoName) ? S.nextDisabled : {}) }}
-                    onClick={handleCreate} disabled={creating || (!createNewRepo && !selectedRepo) || (createNewRepo && !newRepoName)}>
+                  <button style={{ ...S.next, ...(creating || !canUseRepo ? S.nextDisabled : {}) }}
+                    onClick={handleCreate} disabled={creating || !canUseRepo}>
                     {setupType === "clone" ? "Clone & Create" : "Create Vault"}
                   </button>
                 </div>

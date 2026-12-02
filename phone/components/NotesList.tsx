@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useMemo, useEffect } from 'react';
+import React, { useCallback, useState, useMemo, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -19,9 +19,20 @@ import { useTheme } from '@/context/ThemeContext';
 import { useApp } from '@/context/AppContext';
 import { migrateDecorations, readDecorations, saveDecoration } from '@/lib/file-decoration';
 import { vaultRelativePath } from '@/lib/sync-state';
-import { FileEntry } from '@/types';
+import type { FileDrawerSort, FileEntry } from '@/types';
 import { readProperties } from '@/lib/properties';
+import { fileDrawerScroll } from '@/lib/file-drawer-scroll';
+import { filePreviewKind } from '@/lib/file-preview';
 import { readFile, rename, deleteFile, deleteDir, trashFile } from '@/lib/file-system';
+
+const ROW_HEIGHT = 46;
+const SORT_OPTIONS: [FileDrawerSort, string][] = [
+  ['name', 'Name A–Z'], ['name-desc', 'Name Z–A'], ['last-change', 'Last change'], ['manual', 'Manual'],
+];
+const PREVIEW_ICONS = {
+  image: 'image-outline', pdf: 'document-outline', audio: 'musical-notes-outline',
+  video: 'videocam-outline', cad: 'cube-outline', external: 'attach-outline',
+} as const;
 
 const ICONS = ['📁', '📝', '⭐', '📚', '🏠', '💡', '📅', '✅', '🎯', '🛠️', '🔬', '🎵', '💻', '🌱', '💼', '📌'];
 const ICON_COLORS = ['#6278B5', '#953F70', '#AA632D', '#378257', '#566575'];
@@ -39,10 +50,11 @@ function NoteIcon({ path, symbol, color }: { path: string; symbol?: string; colo
     });
     return () => { active = false; };
   }, [path]);
+  const kind = filePreviewKind(path);
   const resolved = symbol ?? (metadata?.path === path ? metadata.symbol : undefined);
   return <View style={[styles.fileIcon, { backgroundColor: resolved ? (color ?? ICON_COLORS[0]) + '38' : colors.bgTertiary }]}>
-    {resolved ? <Text numberOfLines={1} style={{ color: colors.textPrimary, fontSize: 19 }}>{resolved}</Text>
-      : <Ionicons name="document-text-outline" size={20} color={colors.textSecondary} />}
+    {resolved ? <Text numberOfLines={1} style={{ color: colors.textPrimary, fontSize: 14 }}>{resolved}</Text>
+      : <Ionicons name={kind ? PREVIEW_ICONS[kind] : 'document-text-outline'} size={16} color={colors.textSecondary} />}
   </View>;
 }
 
@@ -51,6 +63,12 @@ interface NotesListProps {
   indentation?: Map<string, number>;
   expanded?: Set<string>;
   selectedPath?: string;
+  initialOffset: number;
+  focusSelected: boolean;
+  onScrollOffset: (offset: number) => void;
+  sortMode: FileDrawerSort;
+  onSortModeChange: (mode: FileDrawerSort) => void;
+  onReorder: (entry: FileEntry, delta: number) => Promise<void>;
   editIconPath?: string;
   currentDir: string;
   vaultPath: string;
@@ -59,6 +77,7 @@ interface NotesListProps {
   onNavigateUp: () => void;
   onGoHome?: () => void;
   onRefresh: () => void;
+  onPullToRefresh: () => Promise<void>;
   isAtRoot: boolean;
 }
 
@@ -67,6 +86,12 @@ export default function NotesList({
   indentation,
   expanded,
   selectedPath,
+  initialOffset,
+  focusSelected,
+  onScrollOffset,
+  sortMode,
+  onSortModeChange,
+  onReorder,
   editIconPath,
   currentDir,
   vaultPath,
@@ -75,6 +100,7 @@ export default function NotesList({
   onNavigateUp,
   onGoHome,
   onRefresh,
+  onPullToRefresh,
   isAtRoot,
 }: NotesListProps) {
   const { colors, metrics } = useTheme();
@@ -107,20 +133,16 @@ export default function NotesList({
   const [renameTarget, setRenameTarget] = useState<FileEntry | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [refreshing, setRefreshing] = useState(false);
-  const [sortMode, setSortMode] = useState<'name' | 'name-desc'>('name');
+  const refreshInFlight = useRef(false);
+  const [showSortOptions, setShowSortOptions] = useState(false);
+  const sortedFiles = files;
 
-  const sortedFiles = useMemo(() => {
-    if (indentation) return files;
-    const sorted = [...files];
-    if (sortMode === 'name-desc') {
-      sorted.sort((a, b) => {
-        if (a.isDirectory && !b.isDirectory) return -1;
-        if (!a.isDirectory && b.isDirectory) return 1;
-        return b.name.localeCompare(a.name);
-      });
-    }
-    return sorted;
-  }, [files, sortMode, indentation]);
+  const rowHeight = ROW_HEIGHT;
+  const rowStride = rowHeight + (indentation ? 0 : 1);
+  const selectedKey = selectedPath && vaultRelativePath(vaultPath, selectedPath);
+  const { offset, index: initialIndex } = fileDrawerScroll(
+    sortedFiles, vaultPath, focusSelected ? selectedKey : undefined, initialOffset, rowStride,
+  );
 
   const folderName = useMemo(() => {
     if (isAtRoot) return null;
@@ -128,10 +150,16 @@ export default function NotesList({
   }, [currentDir, isAtRoot]);
 
   const handleRefresh = useCallback(async () => {
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
     setRefreshing(true);
-    onRefresh();
-    setTimeout(() => setRefreshing(false), 300);
-  }, [onRefresh]);
+    try {
+      await onPullToRefresh();
+    } finally {
+      refreshInFlight.current = false;
+      setRefreshing(false);
+    }
+  }, [onPullToRefresh]);
 
   useEffect(() => {
     if (!editIconPath) return;
@@ -189,6 +217,15 @@ export default function NotesList({
     );
   }, [fileIcons, onRefresh, vaultPath]);
 
+  const openActions = useCallback((entry: FileEntry) => {
+    if (sortMode !== 'manual') return handleLongPress(entry);
+    Alert.alert(entry.name, undefined, [
+      { text: 'Move up', onPress: () => void onReorder(entry, -1) },
+      { text: 'Move down', onPress: () => void onReorder(entry, 1) },
+      { text: 'File actions', onPress: () => handleLongPress(entry) },
+    ], { cancelable: true });
+  }, [handleLongPress, onReorder, sortMode]);
+
   const handleRename = useCallback(() => {
     if (!renameTarget || !renameValue.trim()) return;
     rename(renameTarget.path, renameValue.trim());
@@ -199,51 +236,88 @@ export default function NotesList({
   const renderItem = useCallback(
     ({ item }: { item: FileEntry }) => {
       const depth = indentation?.get(item.path) ?? 0;
-      const treeStyle = indentation && { paddingLeft: 10 + Math.min(depth, 6) * 12, borderRadius: metrics.rowRadius, minHeight: 48, paddingVertical: 4 };
-      const icon = fileIcons?.[vaultRelativePath(vaultPath, item.path).replace(/\/$/, '')];
+      const treeStyle = indentation && { paddingLeft: 10 + Math.min(depth, 6) * 12, borderRadius: metrics.rowRadius };
+      const relativePath = vaultRelativePath(vaultPath, item.path).replace(/\/$/, '');
+      const icon = fileIcons?.[relativePath];
       if (item.isDirectory) {
         return (
           <TouchableOpacity
             style={[styles.item, treeStyle]}
             onPress={() => onFolderPress(item)}
             accessibilityState={{ expanded: expanded?.has(item.path.endsWith('/') ? item.path : item.path + '/') }}
-            onLongPress={() => handleLongPress(item)}
+            onLongPress={() => openActions(item)}
             activeOpacity={0.6}
           >
             <View style={[styles.folderIcon, { backgroundColor: colors.blue + '15' }]}>
-              <Ionicons name={icon?.symbol ? 'folder-outline' : 'folder'} size={icon?.symbol ? 30 : 20} color={colors.blue} />
-              {!!icon?.symbol && <Text numberOfLines={1} style={{ position: 'absolute', top: 12, fontSize: 12, maxWidth: 20, color: colors.textPrimary }}>{icon.symbol}</Text>}
+              <Ionicons name={icon?.symbol ? 'folder-outline' : 'folder'} size={icon?.symbol ? 23 : 17} color={colors.blue} />
+              {!!icon?.symbol && <Text numberOfLines={1} style={{ position: 'absolute', top: 8, fontSize: 9, maxWidth: 15, color: colors.textPrimary }}>{icon.symbol}</Text>}
             </View>
             <Text style={[styles.itemName, { color: colors.textPrimary }]} numberOfLines={1}>
               {item.name}
             </Text>
-            <Ionicons name={expanded?.has(item.path.endsWith('/') ? item.path : item.path + '/') ? 'chevron-down' : 'chevron-forward'} size={16} color={colors.textMuted} />
+            <Ionicons name={expanded?.has(item.path.endsWith('/') ? item.path : item.path + '/') ? 'chevron-down' : 'chevron-forward'} size={14} color={colors.textMuted} />
           </TouchableOpacity>
         );
       }
 
+      const selected = relativePath === selectedKey;
       const displayName = item.name.replace(/\.(md|markdown)$/i, '');
       return (
         <TouchableOpacity
-          style={[styles.item, treeStyle, item.path === selectedPath && { backgroundColor: colors.accent + '20' }]}
+          style={[styles.item, treeStyle, selected && { backgroundColor: colors.accent + '25', borderLeftColor: colors.accent }]}
           onPress={() => onFilePress(item)}
-          accessibilityState={{ selected: item.path === selectedPath }}
-          onLongPress={() => handleLongPress(item)}
+          accessibilityState={{ selected }}
+          onLongPress={() => openActions(item)}
           activeOpacity={0.6}
         >
           <NoteIcon path={item.path} symbol={icon?.symbol || undefined} color={icon?.color} />
-          <Text style={[styles.itemName, { color: item.path === selectedPath ? colors.accent : colors.textPrimary }]} numberOfLines={1}>
+          <Text style={[styles.itemName, { color: selected ? colors.accent : colors.textPrimary }]} numberOfLines={1}>
             {displayName}
           </Text>
         </TouchableOpacity>
       );
     },
-    [colors, fileIcons, vaultPath, selectedPath, onFilePress, onFolderPress, handleLongPress, indentation, expanded, metrics.rowRadius]
+    [colors, fileIcons, vaultPath, selectedKey, onFilePress, onFolderPress, openActions, indentation, expanded, metrics.rowRadius]
   );
 
   return (
     <View style={styles.container}>
+      {onGoHome && (
+        <TouchableOpacity accessibilityLabel="Go to home folder" style={styles.backRow} onPress={onGoHome}>
+          <Ionicons name="home-outline" size={18} color={colors.blue} />
+          <Text style={{ color: colors.blue }}>Home</Text>
+        </TouchableOpacity>
+      )}
+      {!isAtRoot && (
+        <TouchableOpacity style={[styles.backRow, { borderBottomColor: colors.bgTertiary }]} onPress={onNavigateUp}>
+          <Ionicons name="chevron-back" size={20} color={colors.blue} />
+          <Text style={[styles.backText, { color: colors.blue }]}>Back</Text>
+          <Text style={[styles.folderTitle, { color: colors.textMuted }]} numberOfLines={1}>
+            {folderName}
+          </Text>
+        </TouchableOpacity>
+      )}
+      <View style={[styles.sortRow, { borderBottomColor: colors.bgTertiary }]}>
+        <Text style={{ color: colors.textMuted, fontSize: 12 }}>{files.length} items</Text>
+        <TouchableOpacity style={styles.sortBtn} accessibilityRole="button"
+          accessibilityState={{ expanded: showSortOptions }} accessibilityLabel="Sort files"
+          onPress={() => setShowSortOptions(value => !value)}>
+          <Ionicons name="swap-vertical" size={14} color={colors.textMuted} />
+          <Text style={{ color: colors.textMuted, fontSize: 12 }}>{SORT_OPTIONS.find(([value]) => value === sortMode)?.[1]}</Text>
+        </TouchableOpacity>
+      </View>
+      {showSortOptions && SORT_OPTIONS.map(([value, label]) => (
+        <TouchableOpacity key={value} accessibilityRole="button" accessibilityState={{ selected: sortMode === value }}
+          style={styles.sortRow} onPress={() => { onSortModeChange(value); setShowSortOptions(false); }}>
+          <Text style={{ color: sortMode === value ? colors.accent : colors.textPrimary }}>{label}</Text>
+        </TouchableOpacity>
+      ))}
       <FlatList
+        getItemLayout={(_, index) => ({ index, length: rowHeight, offset: index * rowStride })}
+        initialScrollIndex={initialIndex || undefined}
+        contentOffset={offset ? { x: 0, y: offset } : undefined}
+        onScroll={event => onScrollOffset(event.nativeEvent.contentOffset.y)}
+        scrollEventThrottle={16}
         data={sortedFiles}
         keyExtractor={(item) => item.path}
         renderItem={renderItem}
@@ -255,41 +329,6 @@ export default function NotesList({
             colors={[colors.blue]}
             progressBackgroundColor={colors.bgTertiary}
           />
-        }
-        ListHeaderComponent={
-          <>
-            {onGoHome && (
-              <TouchableOpacity accessibilityLabel="Go to home folder" style={styles.backRow} onPress={onGoHome}>
-                <Ionicons name="home-outline" size={18} color={colors.blue} />
-                <Text style={{ color: colors.blue }}>Home</Text>
-              </TouchableOpacity>
-            )}
-            {!isAtRoot && (
-              <TouchableOpacity style={[styles.backRow, { borderBottomColor: colors.bgTertiary }]} onPress={onNavigateUp}>
-                <Ionicons name="chevron-back" size={20} color={colors.blue} />
-                <Text style={[styles.backText, { color: colors.blue }]}>Back</Text>
-                <Text style={[styles.folderTitle, { color: colors.textMuted }]} numberOfLines={1}>
-                  {folderName}
-                </Text>
-              </TouchableOpacity>
-            )}
-            {!indentation && files.length > 0 && (
-              <View style={[styles.sortRow, { borderBottomColor: colors.bgTertiary }]}>
-                <Text style={{ color: colors.textMuted, fontSize: 12 }}>{files.length} items</Text>
-                <TouchableOpacity
-                  style={styles.sortBtn}
-                  onPress={() => setSortMode((m) => m === 'name' ? 'name-desc' : 'name')}
-                >
-                  <Ionicons
-                    name={sortMode === 'name' ? 'arrow-down' : 'arrow-up'}
-                    size={14}
-                    color={colors.textMuted}
-                  />
-                  <Text style={{ color: colors.textMuted, fontSize: 12 }}>Name</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-          </>
         }
         ListEmptyComponent={
           <View style={styles.empty}>
@@ -392,42 +431,44 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   item: {
+    height: ROW_HEIGHT,
+    borderLeftWidth: 3,
+    borderLeftColor: 'transparent',
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    gap: 14,
+    paddingHorizontal: 12,
+    gap: 8,
   },
   folderIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 27,
+    height: 27,
+    borderRadius: 7,
     justifyContent: 'center',
     alignItems: 'center',
   },
   fileIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 27,
+    height: 27,
+    borderRadius: 7,
     justifyContent: 'center',
     alignItems: 'center',
   },
   itemName: {
     flex: 1,
-    fontSize: 16,
+    fontSize: 14,
     fontWeight: '500',
   },
   separator: {
     height: 1,
-    marginLeft: 70,
+    marginLeft: 50,
   },
   sortRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderBottomWidth: 1,
+    minHeight: 40,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
   sortBtn: {
     flexDirection: 'row',

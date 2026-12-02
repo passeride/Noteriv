@@ -1,11 +1,13 @@
-export type PluginBlock = { code: string; language: string; sourcePath: string | null; color: string };
+export type PluginBlock = {
+  code: string; language: string; sourcePath: string | null; color: string; layout?: 'viewport';
+};
 
 export function mobilePluginDocument(code: string, block?: PluginBlock): string {
   const input = JSON.stringify({ code, block }).replace(/</g, '\\u003c');
   return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; frame-src about:; base-uri 'none'; form-action 'none'">
-    <body style="margin:0;padding:12px"><main></main><script>
+    ${block?.layout === 'viewport' ? '<style>html,body,main{height:100%;margin:0;overflow:hidden}</style><body>' : '<body style="margin:0;padding:12px">'}<main></main><script>
     (() => {
       const input = ${input};
       const send = data => window.ReactNativeWebView.postMessage(JSON.stringify(data));
@@ -16,11 +18,11 @@ export function mobilePluginDocument(code: string, block?: PluginBlock): string 
       let nextRequest = 0, snapshot = null, invocation = null, cleanup, started = false;
       let editScheduled = false, stopped = false;
 
-      function request(operation, path = '', content) {
+      function request(operation, path = '', content, details = {}) {
         return new Promise((resolve, reject) => {
           const id = ++nextRequest;
           requests.set(id, { resolve, reject });
-          send({ type: 'vault', operation, path, content, request: id });
+          send({ type: 'vault', operation, path, content, request: id, ...details });
         });
       }
       function register(kind, item, name, callback) {
@@ -81,8 +83,18 @@ export function mobilePluginDocument(code: string, block?: PluginBlock): string 
         assets: {
           readText: name => request('readAsset', name),
         },
+        ocr: {
+          readHandwriting: (image, project, apiKey, language) =>
+            request('readHandwriting', '', image, { project, apiKey, language }),
+        },
         vault: {
+          createBinary: (path, content) => request('createBinary', path, content),
+          gitHistory: folder => request('gitHistory', folder),
           read: path => request('read', path), write: (path, text) => request('write', path, text),
+          async readBinary(path) {
+            const value = await request('readBinary', path);
+            return value == null ? null : Uint8Array.from(atob(value), char => char.charCodeAt(0));
+          },
           list: path => request('list', path), exists: path => request('exists', path),
           delete: path => request('delete', path),
         },
@@ -154,12 +166,14 @@ export function mobilePluginDocument(code: string, block?: PluginBlock): string 
             await module.exports.onLoad?.(api);
             if (stopped) return;
             if (input.block) {
-              const { code, language, sourcePath, color } = input.block;
+              const { code, language, sourcePath, color, layout } = input.block;
               document.body.style.backgroundColor = color;
               const processor = processors.get(language);
               if (!processor) main.textContent = code;
-              else cleanup = await processor(code, main, { source: code, language, sourcePath });
-              new ResizeObserver(() => send({ type: 'height', height: document.body.scrollHeight + 24 })).observe(main);
+              else cleanup = await processor(code, main, { source: code, language, sourcePath, layout });
+              if (layout !== 'viewport') {
+                new ResizeObserver(() => send({ type: 'height', height: document.body.scrollHeight + 24 })).observe(main);
+              }
             }
             send({ type: 'ready' });
           } else if (data.type === 'stop') {
@@ -169,6 +183,9 @@ export function mobilePluginDocument(code: string, block?: PluginBlock): string 
             await close();
           } else if (data.type === 'view') {
             await close();
+            for (const [name, value] of Object.entries(data.theme ?? {})) {
+              document.documentElement.style.setProperty(name, value);
+            }
             cleanup = await views.get(data.id)?.(main);
           } else if (data.type === 'event') {
             emit(data.name, ...data.args);

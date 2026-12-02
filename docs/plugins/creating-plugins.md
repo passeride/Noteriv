@@ -69,7 +69,7 @@ Both functions can be synchronous or return a Promise (async).
 
 ## Plugin API Reference
 
-The API object passed to `onLoad` provides `assets`, `vault`, `ui`, `events`, `editor`, `markdown`, and `app`.
+The API object passed to `onLoad` provides `assets`, `vault`, `ocr`, `ui`, `events`, `editor`, `markdown`, and `app`.
 
 ### api.assets
 
@@ -83,6 +83,7 @@ File operations within the vault.
 |---|---|---|
 | `read` | `(path: string) => Promise<string \| null>` | Read a file's content by relative path. Returns `null` if not found. |
 | `write` | `(path: string, content: string) => Promise<boolean>` | Write content to a file. Creates parent directories. Returns `true` on success. |
+| `createBinary` | `(path: string, base64: string) => Promise<boolean>` | Create a binary attachment inside the vault. Takes raw base64 (without the data URL prefix) of up to 1,950,000 characters. Returns `false` if the file already exists. |
 | `list` | `(dir?: string) => Promise<Array<{path, name, isDir}>>` | List entries in a directory. Omit `dir` to list vault root. |
 | `exists` | `(path: string) => Promise<boolean>` | Check if a file exists. |
 | `delete` | `(path: string) => Promise<boolean>` | Delete a file. Returns `true` on success. |
@@ -94,6 +95,15 @@ if (content) {
   console.log("Roadmap has", content.split("\n").length, "lines");
 }
 ```
+
+### api.ocr
+
+`readHandwriting(base64Image, projectId, apiKey, language?)` returns the recognized
+document text. It calls Google Cloud Vision in the EU using the user's project
+and API key. It accepts raw base64 up to 1,950,000 characters. The optional
+language hint is `"auto"`, `"no"` for Norwegian Bokmål, or `"en"` for English.
+Call it only after the user explicitly chooses to send their image. On mobile
+it is available to the main plugin runtime (commands and panels).
 
 ### api.ui
 
@@ -398,3 +408,7 @@ and entry script at the root. In this case, put the optional `files` list
 directly in that manifest. The entry script may be up to 500,000 bytes and an
 asset up to 128 KiB. Noteriv reads each installation's files from the commit
 that supplied the catalog, even if the branch moves during installation.
+
+### Git folder history
+
+`await api.vault.gitHistory("Prosjekt/Discyboi")` returns commits touching that vault-relative folder or any descendant. Call without an argument for the whole vault. Each record has `hash`, `author`, `date` (Unix seconds as a string), `message`, and `paths` (changed vault-relative paths within the folder). The API reads the local Git history on desktop and in the native mobile app.

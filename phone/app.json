@@ -2,7 +2,7 @@
   "expo": {
     "name": "noteriv",
     "slug": "noteriv",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "noteriv",
@@ -38,11 +38,13 @@
         }
       ],
       "./plugins/withAndroidDebugBundle.js",
+      "./plugins/withAndroidInk.js",
       "./plugins/withAndroidActivityDelegate.js",
       "./plugins/withAndroidImeInsets.js",
       "./plugins/withMobilePluginShortcuts.js",
       "./plugins/withAndroidUserCertificates.js",
       "./plugins/withOptionalPortrait.js",
+      ["expo-audio", { "microphonePermission": false, "recordAudioAndroid": false }],
       "expo-secure-store"
     ],
     "experiments": {

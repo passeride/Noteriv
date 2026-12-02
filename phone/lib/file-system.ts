@@ -144,7 +144,7 @@ export function createDir(dirPath: string): boolean {
   }
 }
 
-export function readDir(dirPath: string): FileEntry[] {
+export function readDir(dirPath: string, withMtime = false): FileEntry[] {
   try {
     const dir = new Directory(dirPath);
     if (!dir.exists) return [];
@@ -155,10 +155,15 @@ export function readDir(dirPath: string): FileEntry[] {
       const name = item.name;
       if (name.startsWith('.')) continue;
       const isDirectory = item instanceof Directory;
+      let mtime: number | undefined;
+      if (withMtime) {
+        try { mtime = item.info().modificationTime ?? undefined; } catch { /* The item may have moved. */ }
+      }
       entries.push({
         name,
         path: item.uri,
         isDirectory,
+        ...(mtime !== undefined ? { mtime } : {}),
       });
     }
 
@@ -172,15 +177,23 @@ export function readDir(dirPath: string): FileEntry[] {
   }
 }
 
+interface MarkdownFile {
+  filePath: string;
+  fileName: string;
+  relativePath: string;
+  mtimeMs?: number;
+}
+
 export async function listAllMarkdownFiles(
-  dir: string
-): Promise<{ filePath: string; fileName: string; relativePath: string }[]> {
-  const files: { filePath: string; fileName: string; relativePath: string }[] = [];
+  dir: string,
+  withMtime = false,
+): Promise<MarkdownFile[]> {
+  const files: MarkdownFile[] = [];
 
   let scanned = 0;
   async function walk(currentDir: string) {
     if (++scanned % 16 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
-    const entries = readDir(currentDir);
+    const entries = readDir(currentDir, withMtime);
     for (const entry of entries) {
       if (entry.isDirectory) {
         await walk(entry.path);
@@ -189,6 +202,7 @@ export async function listAllMarkdownFiles(
           filePath: entry.path,
           fileName: entry.name.replace(/\.(md|markdown)$/i, ''),
           relativePath: relativeMarkdownPath(dir, entry.path),
+          ...(entry.mtime !== undefined ? { mtimeMs: entry.mtime } : {}),
         });
       }
     }

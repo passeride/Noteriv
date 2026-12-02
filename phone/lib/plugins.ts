@@ -1,7 +1,7 @@
 import {
-  COMMUNITY_SOURCE, PLUGIN_SOURCES_PATH, fetchPluginCatalog, installCatalogPlugin,
-  parsePluginSource, parseStoredPluginSources, sourceKey,
-  type CatalogPlugin, type PluginSource,
+  COMMUNITY_SOURCE, PLUGIN_SOURCES_PATH, fetchPluginCatalogs, installVaultCatalogPlugin, findCatalogUpdates, catalogPluginKey, pluginSourceLabel,
+  parsePluginSource, parseStoredPluginSources, samePluginSource, sourceKey,
+  type CatalogPlugin, type PluginSource, type PluginCatalogs,
 } from '../../packages/plugin-catalog/catalog';
 import { Directory, File } from 'expo-file-system';
 import { vaultFileUri } from '@/lib/sync-state';
@@ -20,6 +20,7 @@ export interface PluginManifest {
   /** Fenced code-block languages this plugin renders (e.g. ["chessboard"]). */
   codeBlockLanguages?: string[];
   mobileHost?: boolean;
+  catalogSource?: PluginSource;
 }
 
 export interface PluginInstance {
@@ -169,8 +170,8 @@ export async function installLocalPlugin(vaultPath: string): Promise<PluginManif
 
 // --- GitHub plugin sources ---
 
-export { COMMUNITY_SOURCE, fetchPluginCatalog, parsePluginSource, sourceKey };
-export type { CatalogPlugin, PluginSource };
+export { COMMUNITY_SOURCE, fetchPluginCatalogs, findCatalogUpdates, catalogPluginKey, pluginSourceLabel, parsePluginSource, samePluginSource, sourceKey };
+export type { CatalogPlugin, PluginSource, PluginCatalogs };
 
 export async function loadPluginSources(vaultPath: string): Promise<PluginSource[]> {
   return parseStoredPluginSources(await readFile(vaultFileUri(vaultPath, PLUGIN_SOURCES_PATH)));
@@ -182,17 +183,25 @@ export function savePluginSources(vaultPath: string, sources: PluginSource[]): v
   }
 }
 
-export async function installCommunityPlugin(vaultPath: string, entry: CatalogPlugin): Promise<void> {
+export async function installCommunityPlugin(vaultPath: string, entry: CatalogPlugin, update = false): Promise<void> {
+  if (!samePluginSource(entry.source, COMMUNITY_SOURCE) &&
+      !(await loadPluginSources(vaultPath)).some(source => samePluginSource(source, entry.source))) {
+    throw new Error("This plugin source is no longer configured.");
+  }
+
   const plugins = vaultFileUri(vaultPath, PLUGINS_DIR);
   const target = vaultFileUri(vaultPath, `${PLUGINS_DIR}/${entry.id}`);
   const stage = vaultFileUri(vaultPath, `.noteriv/.plugin-install-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  const hasPlugin = () => readDir(plugins).some(file => file.name.toLowerCase() === entry.id.toLowerCase());
-  await installCatalogPlugin(entry, {
-    hasPlugin,
+  const backup = stage + '-previous';
+  await installVaultCatalogPlugin(entry, {
+    target, stage, backup,
+    hasPlugin: () => readDir(plugins).some(file => file.name.toLowerCase() === entry.id.toLowerCase()),
     createStage: () => createDir(plugins) && createDir(stage),
     write: (name, content) => writeFile(`${stage}/${name}`, content),
-    publish: () => !hasPlugin() && movePath(stage, target),
+    readInstalledManifest: () => readFile(target + '/manifest.json'),
+    move: movePath,
     discardStage: () => deleteDir(stage),
-  });
+    discardBackup: () => deleteDir(backup),
+  }, update);
   pluginEvents.emit('config', vaultPath);
 }

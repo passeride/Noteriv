@@ -44,6 +44,7 @@ export type HotkeyAction =
   | "insertTable"
   // Sync
   | "gitSync"
+  | "gitSyncBranch"
   // Daily notes
   | "dailyNote"
   // Outline
@@ -79,8 +80,14 @@ export type HotkeyAction =
   | "openPdfViewer"
   | "exportPdfAnnotations"
   | "openTrash"
+  | "recoverDeletedFiles"
   | "togglePinTab"
   | "noteHistory"
+  | "editFileDecoration"
+  | "toggleNativeMenu"
+  | "sortFilesByChange"
+  | "sortFilesByName"
+  | "sortFilesManually"
   | "noteDetails"
   | "toggleWorkspaceTools"
   | "timeScrubber"
@@ -167,6 +174,7 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
 
   // Sync
   { action: "gitSync", label: "Sync Now", keys: "Ctrl+Shift+G", category: "Sync" },
+  { action: "gitSyncBranch", label: "Choose Git Sync Branch", keys: "", category: "Sync" },
 
   // Daily notes
   { action: "dailyNote", label: "Open Daily Note", keys: "Ctrl+D", category: "Navigation" },
@@ -208,12 +216,18 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
   { action: "exportPdfAnnotations", label: "Export PDF Annotations", keys: "", category: "File" },
   // Trash
   { action: "openTrash", label: "Open Trash", keys: "", category: "File" },
+  { action: "recoverDeletedFiles", label: "Recover deleted files (Git)", keys: "", category: "File" },
   // Tab pinning
   { action: "togglePinTab", label: "Pin/Unpin Tab", keys: "Ctrl+Shift+T", category: "File" },
   // Note history & lint
   { action: "toggleWorkspaceTools", label: "Toggle Workspace Tools", keys: "", category: "View" },
   { action: "noteDetails", label: "Note Details", keys: "", category: "View" },
-  { action: "noteHistory", label: "Note History", keys: "", category: "View" },
+  { action: "noteHistory", label: "Git: File history", keys: "", category: "View" },
+  { action: "editFileDecoration", label: "Set File Icon and Color", keys: "", category: "File" },
+  { action: "toggleNativeMenu", label: "Toggle Native Menu Bar", keys: "", category: "View" },
+  { action: "sortFilesByChange", label: "Sort files by last change", keys: "", category: "File" },
+  { action: "sortFilesByName", label: "Sort files alphabetically", keys: "", category: "File" },
+  { action: "sortFilesManually", label: "Sort files manually", keys: "", category: "File" },
   { action: "timeScrubber", label: "Time Scrubber", keys: "Ctrl+Shift+H", category: "View" },
   { action: "toggleLint", label: "Toggle Lint Warnings", keys: "Ctrl+Shift+L", category: "View" },
   { action: "splitEditor", label: "Split Editor", keys: "Ctrl+\\", category: "View" },

@@ -1,3 +1,4 @@
+import { makeGitSyncVisible } from '@/lib/git-sync-progress';
 import { pluginEvents, stopVaultPlugins } from '@/lib/plugin-events';
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { AppSettings, Vault, WorkspaceState, FileEntry } from '@/types';
@@ -21,6 +22,11 @@ function initialFolder(vault: Vault): string {
   const folder = vaultFileUri(vault.path, vault.homeFolder) + '/';
   return FS.directoryExists(folder) ? folder : vault.path;
 }
+
+type GitAction = 'pull' | 'sync';
+type VaultSyncResult =
+  | { provider: 'git'; outcome: GitSync.SyncResult }
+  | { provider: 'webdav'; outcome: WebDav.Outcome };
 
 interface AppContextType {
   // Vault
@@ -53,6 +59,14 @@ interface AppContextType {
   currentDir: string;
   setCurrentDir: (dir: string) => void;
   refreshFiles: () => void;
+
+  syncCurrentVault: (action?: GitAction) => Promise<VaultSyncResult | null>;
+  /**
+   * Run a Git sync that a screen asks for (connecting a remote, "Sync Now"),
+   * after any sync that is already running and with the automatic ones held
+   * off until it ends.
+   */
+  syncGit: (vaultId: string, work: () => Promise<GitSync.SyncResult>) => Promise<GitSync.SyncResult>;
 
   // WebDAV sync
   /** Sync a vault with a WebDAV folder now, after any sync that is already running. Throws when the server cannot be used. */
@@ -90,10 +104,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isDirty, setIsDirty] = useState(false);
   const autoSaveTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const autoSyncTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const hasPulledOnOpen = useRef(false);
-  // A sync downloads every note and can outlast the 5s tick; never run two at once.
+  // A sync can outlast a timer tick; never run two operations at once.
   const syncInFlight = useRef(false);
+  const activeGit = useRef<{ vaultId: string; action: GitAction; result: Promise<GitSync.SyncResult> } | null>(null);
   // The sync timers outlive renders, so they read the open folder through a ref.
   const fileReadRequest = useRef(0);
   const currentDirRef = useRef(currentDir);
@@ -127,7 +141,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
    */
   const takeOpenNoteFromDisk = useCallback(async (vaultPath: string) => {
     const file = note.file;
-    if (!file) return;
+    if (!file?.startsWith(vaultPath.endsWith('/') ? vaultPath : vaultPath + '/')) return;
     const onDisk = await FS.readFile(file);
     if (note.file !== file) return; // another note was opened meanwhile
     const change = note.reconcile(onDisk);
@@ -221,72 +235,65 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [workspace, vault]);
 
-  // Auto-pull from the configured forge when vault opens.
+  const runGitSync = useCallback(async (target: Vault, action: GitAction, wait: boolean) => {
+    const remote = target.gitRemote;
+    if (!remote) return null;
+    while (syncInFlight.current) {
+      if (!wait) return null;
+      const active = activeGit.current;
+      if (active?.vaultId === target.id) {
+        makeGitSyncVisible(target.path);
+        if (active.action === 'sync' || action === 'pull') return active.result;
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    if (vaultIdRef.current !== target.id) return null;
+    syncInFlight.current = true;
+    const sync = action === 'pull' ? GitSync.pull : GitSync.sync;
+    const result = sync(target.path, '', remote, target.gitBranch || undefined, target.gitProvider, wait);
+    activeGit.current = { vaultId: target.id, action, result };
+    try {
+      return await result;
+    } finally {
+      activeGit.current = null;
+      syncInFlight.current = false;
+    }
+  }, []);
+
+  // Auto-pull from the configured forge when the vault opens.
   useEffect(() => {
     if (!settings.pullOnOpen || !vault?.gitRemote || hasPulledOnOpen.current) return;
     hasPulledOnOpen.current = true;
-
-    (async () => {
-      if (syncInFlight.current) return;
-      syncInFlight.current = true;
-      try {
-        const token = await GitSync.getVaultToken(vault.id);
-
-        console.log('[Noteriv] Auto-pulling from remote...');
-        const result = await GitSync.pull(vault.path, token ?? '', vault.gitRemote!, vault.gitBranch || undefined, vault.gitProvider);
-        console.log(`[Noteriv] Pull complete: ${result.pulled} files, ${result.errors.length} errors`);
-        if (result.pulled > 0) {
-          await takeOpenNoteFromDisk(vault.path);
-          if (currentDirRef.current) setFiles(FS.readDir(currentDirRef.current));
-        }
-      } catch (err) {
-        console.warn('[Noteriv] Auto-pull failed:', err);
-      } finally {
-        syncInFlight.current = false;
-      }
-    })();
-  }, [vault?.id, vault?.gitRemote, vault?.autoSync, settings.gitSyncInterval, settings.pullOnOpen]);
+    void runGitSync(vault, 'pull', false).then(result => {
+      if (result) console.log(`[Noteriv] Pull complete: ${result.pulled} files, ${result.errors.length} errors`);
+    }).catch(error => console.warn('[Noteriv] Auto-pull failed:', error));
+  }, [vault, settings.pullOnOpen, runGitSync]);
 
   // Only sync at the configured interval; timers read live editor state through hooks.
   useEffect(() => {
-    if (autoSyncTimer.current) {
-      clearInterval(autoSyncTimer.current);
-      autoSyncTimer.current = null;
-    }
-
     if (!vault?.gitRemote || !vault.autoSync || settings.gitSyncInterval <= 0) return;
-
-    autoSyncTimer.current = setInterval(async () => {
-      if (syncInFlight.current) return;
-      syncInFlight.current = true;
-      try {
-        const token = await GitSync.getVaultToken(vault.id);
-
-        const result = await GitSync.sync(vault.path, token ?? '', vault.gitRemote!, vault.gitBranch || undefined, vault.gitProvider);
-        if (result.errors.length > 0) {
-          console.warn('[Noteriv] Sync errors:', result.errors);
-        }
-        // Pulled changes include notes deleted on the remote; refresh so the
-        // list doesn't keep offering a note that no longer exists. A newer
-        // version of the open note has to reach the editor too, or the next
-        // edit would write the old text back over it.
-        if (result.pulled > 0) {
-          await takeOpenNoteFromDisk(vault.path);
-          if (currentDirRef.current) setFiles(FS.readDir(currentDirRef.current));
-        }
-      } catch {
-      } finally {
-        syncInFlight.current = false;
-      }
+    const timer = setInterval(() => {
+      void runGitSync(vault, 'sync', false).then(result => {
+        if (result?.errors.length) console.warn('[Noteriv] Sync errors:', result.errors);
+      }).catch(error => console.warn('[Noteriv] Sync failed:', error));
     }, Math.max(60_000, settings.gitSyncInterval * 1000));
+    return () => clearInterval(timer);
+  }, [vault, settings.gitSyncInterval, runGitSync]);
 
-    return () => {
-      if (autoSyncTimer.current) {
-        clearInterval(autoSyncTimer.current);
-        autoSyncTimer.current = null;
-      }
-    };
-  }, [vault?.id, vault?.gitRemote, vault?.autoSync, settings.gitSyncInterval, settings.pullOnOpen]);
+  // Give remote setup and its first native sync the same turn. The native
+  // adapter already flushes the editor and reloads it after pulling.
+  const syncGit = useCallback(async (
+    vaultId: string, work: () => Promise<GitSync.SyncResult>,
+  ): Promise<GitSync.SyncResult> => {
+    while (syncInFlight.current) await new Promise(resolve => setTimeout(resolve, 250));
+    if (vaultIdRef.current !== vaultId) throw new Error('The active vault changed.');
+    syncInFlight.current = true;
+    try {
+      return await work();
+    } finally {
+      syncInFlight.current = false;
+    }
+  }, []);
 
   /**
    * One WebDAV sync of a vault. Only one sync of any kind runs at a time:
@@ -322,12 +329,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const davUrl = !vault?.gitRemote ? vault?.webdav?.url : undefined;
   const davUsername = vault?.webdav?.username;
   const davRemotePath = vault?.webdav?.remotePath;
+  const davCertificate = vault?.webdav?.clientCertificate ?? null;
   useEffect(() => {
     if (!davVaultId || !davVaultPath || !davUrl) return;
     const target: WebDav.SyncedVault = {
       id: davVaultId,
       path: davVaultPath,
-      webdav: { url: davUrl, username: davUsername ?? '', remotePath: davRemotePath ?? '/' },
+      webdav: {
+        url: davUrl,
+        username: davUsername ?? '',
+        remotePath: davRemotePath ?? '/',
+        ...(davCertificate ? { clientCertificate: davCertificate } : {}),
+      },
     };
     let due = true;
     let ticks = 0;
@@ -367,11 +380,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clearInterval(timer);
       wakeWebDav.current = null;
     };
-  }, [davVaultId, davVaultPath, davUrl, davUsername, davRemotePath, runWebDav]);
+  }, [davVaultId, davVaultPath, davUrl, davUsername, davRemotePath, davCertificate, runWebDav]);
 
   const syncWebDav = useCallback(async (target: WebDav.SyncedVault, cfg: WebDav.WebDavConfig): Promise<WebDav.Outcome> => {
     return (await runWebDav(target, cfg, true)) as WebDav.Outcome;
   }, [runWebDav]);
+
+  const syncCurrentVault = useCallback(async (action: GitAction = 'sync'): Promise<VaultSyncResult | null> => {
+    if (!vault) return null;
+    if (vault.gitRemote) {
+      const outcome = await runGitSync(vault, action, true);
+      return outcome && { provider: 'git', outcome };
+    }
+    if (action === 'pull' || !vault.webdav?.url) return null;
+    const cfg = await WebDav.vaultConfig(vault);
+    if (!cfg) throw new Error('WebDAV password is missing. Reconnect the server in Settings.');
+    const outcome = await syncWebDav(vault, cfg);
+    return { provider: 'webdav', outcome };
+  }, [vault, runGitSync, syncWebDav]);
 
   const requestWebDavSync = useCallback(() => {
     wakeWebDav.current?.();
@@ -543,6 +569,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         currentDir,
         setCurrentDir,
         refreshFiles,
+        syncCurrentVault,
+        syncGit,
         syncWebDav,
         requestWebDavSync,
         setupComplete,

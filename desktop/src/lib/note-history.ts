@@ -5,6 +5,8 @@ export interface HistoryEntry {
   author: string;
   date: string;
   message: string;
+  path?: string;
+  exists?: boolean;
 }
 
 export interface DiffLine {
@@ -56,6 +58,11 @@ export function diffStrings(oldText: string, newText: string): DiffLine[] {
   // Simple LCS-based diff
   const m = oldLines.length;
   const n = newLines.length;
+
+  // Avoid allocating a quadratic matrix for very large notes.
+  if (m * n > 2_000_000) {
+    return [...oldLines.map(text => ({ type: "remove" as const, text })), ...newLines.map(text => ({ type: "add" as const, text }))];
+  }
 
   // Build LCS table
   const dp: number[][] = Array.from({ length: m + 1 }, () =>

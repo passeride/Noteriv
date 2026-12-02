@@ -12,12 +12,14 @@ import { getPluginSelection, pluginEvents, registerPluginUnloader, setPluginSele
 import { mobilePluginDocument, type PluginBlock } from '@/lib/mobile-plugin-document';
 import { pluginShortcut } from '@/lib/plugin-shortcuts';
 import { native, nativeDir, withEditor } from '@/lib/provider-sync';
+import { getPathActivity } from '@/lib/git-history';
+import { MAX_IMAGE_BASE64, readHandwriting } from '../../packages/document-ocr/vision';
 import { vaultFileUri, vaultRelativePath } from '@/lib/sync-state';
 
 type Kind = 'command' | 'panel' | 'settings' | 'status';
 type Registration = { id: string; name: string; kind: Kind; hotkey?: string; title?: string };
 type Entry = Registration & { label: string; run: () => void };
-type Script = { generation?: number; id: string; name: string; path: string; code: string; enabled: boolean };
+type Script = { version?: string; generation?: number; id: string; name: string; path: string; code: string; enabled: boolean };
 type Snapshot = { revision: number; path: string | null; content: string | null; selection: PluginSelection };
 type Edit = { content: string; selection: PluginSelection };
 type RuntimeInfo = { entries: Entry[]; languages?: string[] };
@@ -64,11 +66,12 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
   const commandTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const unloading = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
   const [ready, setReady] = useState(false);
-  const { code, color, language, sourcePath } = block ?? {};
+  const { code, color, language, sourcePath, layout } = block ?? {};
+  const fillsViewport = layout === 'viewport';
   const source = useMemo(() => ({
     html: mobilePluginDocument(script.code,
-      code !== undefined && color && language ? { code, color, language, sourcePath: sourcePath ?? null } : undefined),
-  }), [script.code, code, color, language, sourcePath]);
+      code !== undefined && color && language ? { code, color, language, sourcePath: sourcePath ?? null, layout } : undefined),
+  }), [script.code, script.version, code, color, language, sourcePath, layout]);
 
   const send = (data: object) => web.current?.injectJavaScript(bridgeJS(data));
   const snapshot = () => {
@@ -204,7 +207,11 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
           setPanel(item.name);
           const base = snapshot();
           eventSnapshot.current = base;
-          send({ type: 'view', id: item.id, snapshot: base });
+          send({ type: 'view', id: item.id, snapshot: base, theme: {
+            '--bg-primary': colors.bgPrimary, '--bg-secondary': colors.bgSecondary,
+            '--text-primary': colors.textPrimary, '--text-muted': colors.textMuted,
+            '--border': colors.border, '--accent': colors.accent,
+          } });
           return;
         }
         if (pending.current) return;
@@ -247,7 +254,7 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
         setReady(true);
         break;
       case 'height':
-        if (block && typeof message.height === 'number') setHeight(Math.max(48, Math.min(message.height, 2_000)));
+        if (block && !fillsViewport && typeof message.height === 'number') setHeight(Math.max(48, Math.min(message.height, 2_000)));
         break;
       case 'notice':
         if (typeof message.value === 'string' && !block) {
@@ -282,8 +289,18 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
         break;
       case 'vault': {
         if (typeof message.request !== 'number' || typeof message.path !== 'string' ||
-          !['read', 'write', 'list', 'exists', 'delete', 'readAsset'].includes(message.operation)) break;
+          !['read', 'readBinary', 'createBinary', 'write', 'list', 'exists', 'delete', 'readAsset', 'gitHistory', 'readHandwriting'].includes(message.operation)) break;
         const { operation, path, request } = message;
+        if (operation === 'readHandwriting') {
+          if (block || !canAccessVault()) break;
+          try {
+            const value = await readHandwriting(message.content, message.project, message.apiKey, message.language);
+            if (canAccessVault()) send({ type: 'response', request, value });
+          } catch (error) {
+            if (canAccessVault()) send({ type: 'response', request, error: error instanceof Error ? error.message : 'OCR failed.' });
+          }
+          break;
+        }
         if (operation === 'readAsset') {
           try {
             const value = await native<string | null>({
@@ -298,11 +315,24 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
         const cleanPath = path.replace(/\/$/, '');
         const state = latest.current;
         const active = state.currentFile && vaultRelativePath(vaultPath, state.currentFile) === cleanPath;
+        if (operation === 'gitHistory') {
+          if (!canAccessVault()) break;
+          try {
+            const value = await getPathActivity(vaultPath, path);
+            if (canAccessVault()) send({ type: 'response', request, value });
+          } catch (error) {
+            if (canAccessVault()) send({ type: 'response', request, error: String(error) });
+          }
+          break;
+        }
         const run = async () => {
           if (active && operation === 'read') return state.content;
 
           if (operation === 'write' && (typeof message.content !== 'string' || message.content.length > 2_000_000)) {
             throw new Error('A text file of up to two megabytes is required.');
+          }
+          if (operation === 'createBinary' && (typeof message.content !== 'string' || message.content.length > MAX_IMAGE_BASE64)) {
+            throw new Error('Invalid plugin attachment size.');
           }
           const call = <T,>(op: string) => native<T>({
             action: 'pluginVault', dir: nativeDir(vaultPath), operation: op, path, content: message.content,
@@ -314,7 +344,7 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
             }
             return saveFile();
           }
-          if (operation !== 'write' && operation !== 'delete') return call(operation);
+          if (operation !== 'write' && operation !== 'createBinary' && operation !== 'delete') return call(operation);
           const result = await withEditor(async () => {
             if (latest.current.vault?.path !== vaultPath) throw new Error('The active vault changed.');
             const existed = operation === 'write' && await call<boolean>('exists');
@@ -369,13 +399,14 @@ function Runtime({ script, vaultPath, update, stopped, block }: {
     <View pointerEvents={block || panel ? 'auto' : 'none'}
       accessibilityViewIsModal={!!panel}
       importantForAccessibility={block || panel ? 'auto' : 'no-hide-descendants'}
-      style={block ? { height } : panel ? styles.panel : styles.hidden}>
+      style={fillsViewport ? { flex: 1 } : block ? { height } : panel ? styles.panel : styles.hidden}>
       {!!panel && <SafeAreaView edges={['top']}>
         <Pressable accessibilityRole="button" style={styles.close} onPress={closePanel}>
           <Text>Close {panel}</Text>
         </Pressable>
       </SafeAreaView>}
       <WebView<object> ref={web} source={source} javaScriptEnabled domStorageEnabled={false}
+        scrollEnabled={!fillsViewport}
         allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
         originWhitelist={['*']} onShouldStartLoadWithRequest={request =>
           request.url === 'about:blank' || (request.url === 'about:srcdoc' && request.isTopFrame !== true)}
@@ -436,7 +467,7 @@ export function MobilePluginHost({ children }: { children: ReactNode }) {
         const main = pluginMainPath(path, p);
         const code = main && await readFile(main);
         if (!main || !code || code.length > 500_000) return null;
-        return { script: { id: p.id, name: p.name, path: main, code, enabled: true }, languages: p.codeBlockLanguages ?? [] };
+        return { script: { id: p.id, name: p.name, version: p.version, path: main, code, enabled: true }, languages: p.codeBlockLanguages ?? [] };
       }));
       if (request !== generation) return;
       const active: Script[] = [];
@@ -451,7 +482,7 @@ export function MobilePluginHost({ children }: { children: ReactNode }) {
       setScripts(previous => [
         ...active.map(script => {
           const old = previous.find(item => item.id === script.id);
-          return { ...script, generation: (old?.generation ?? 0) + (old && (!old.enabled || old.code !== script.code) ? 1 : 0) };
+          return { ...script, generation: (old?.generation ?? 0) + (old && (!old.enabled || old.code !== script.code || old.version !== script.version) ? 1 : 0) };
         }),
         ...previous.filter(script => !active.some(item => item.id === script.id))
           .map(script => ({ ...script, enabled: false })),

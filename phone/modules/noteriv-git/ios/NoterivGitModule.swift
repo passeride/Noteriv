@@ -26,6 +26,10 @@ public class NoterivGitModule: Module {
     AsyncFunction("setPluginShortcuts") { (bindings: [String]) in
       NoterivPluginKeys.bindings = Set(bindings)
     }.runOnQueue(.main)
+    Function("readProgress") { (id: String) -> String in
+      let data = try JSONSerialization.data(withJSONObject: ["action": "progress", "dir": "", "progressId": id])
+      return try executeGit(String(decoding: data, as: UTF8.self))
+    }
     AsyncFunction("execute") { (request: String) -> String in
       let object = try JSONSerialization.jsonObject(with: Data(request.utf8)) as? [String: Any]
       guard let path = object?["dir"] as? String else { throw GitError.invalidPath }
@@ -33,12 +37,16 @@ public class NoterivGitModule: Module {
       let roots = [FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0],
                    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]]
       guard roots.contains(where: { dir.hasPrefix($0.resolvingSymlinksInPath().path + "/") }) else { throw GitError.invalidPath }
-      return try request.withCString { input in
-        guard let output = gitExecute(input) else { throw GitError.executionFailed }
-        defer { gitFree(output) }
-        return String(cString: output)
-      }
+      return try executeGit(request)
     }
+  }
+}
+
+private func executeGit(_ request: String) throws -> String {
+  return try request.withCString { input in
+    guard let output = gitExecute(input) else { throw GitError.executionFailed }
+    defer { gitFree(output) }
+    return String(cString: output)
   }
 }
 private enum GitError: Error { case invalidPath, executionFailed }

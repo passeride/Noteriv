@@ -3,12 +3,59 @@ name: Build & Release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'phone/**'
+      - 'crates/noteriv-git/**'
+      - 'packages/**'
+      - 'packaging/**'
+      - 'services/github-auth/**'
+      - '.github/workflows/release.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'phone/**'
+      - 'crates/noteriv-git/**'
+      - 'packages/**'
+      - 'packaging/**'
+      - 'services/github-auth/**'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
+    inputs:
+      signed:
+        description: Rehearse release signing and updater validation
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: build-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 
 jobs:
+  native-git:
+    name: Native Git and OAuth
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/noteriv-git -> target
+          cache-on-failure: true
+      - run: cargo fmt --manifest-path crates/noteriv-git/Cargo.toml --check
+      - run: cargo test --locked --manifest-path crates/noteriv-git/Cargo.toml
+      - run: cargo clippy --locked --manifest-path crates/noteriv-git/Cargo.toml --all-targets -- -D warnings
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test services/github-auth/server.test.mjs
+
   build:
     strategy:
       fail-fast: false
@@ -17,11 +64,12 @@ jobs:
           - platform: ubuntu-22.04
             args: ""
           - platform: macos-latest
+            runner: macos-15
             args: "--target universal-apple-darwin"
           - platform: windows-latest
             args: ""
 
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner || matrix.platform }}
     defaults:
       run:
         working-directory: desktop
@@ -43,7 +91,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
@@ -59,6 +107,10 @@ jobs:
 
       - name: Install npm deps
         run: npm ci
+
+      - name: Test desktop frontend
+        if: matrix.platform == 'ubuntu-22.04'
+        run: npm run typecheck && npm test
 
       # Tauri's bundler downloads the AppImage launcher into its cache and
       # saves it with mode 0770. Inside the AppImage every file is owned by
@@ -82,12 +134,18 @@ jobs:
       # checks that it is. The setting is kept out of tauri.conf.json so that
       # a build on someone's own machine does not need the key.
       # Run with bash on every system: PowerShell takes the "--" for itself.
-      - name: Build
+      - name: Build downloadable test installers
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.signed }}
+        shell: bash
+        run: npm exec -- tauri build ${{ matrix.args }}
+
+      - name: Build signed release installers
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.signed }}
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run build -- --config src-tauri/tauri.release.conf.json ${{ matrix.args }}
+        run: npm exec -- tauri build --config src-tauri/tauri.release.conf.json ${{ matrix.args }}
 
       - name: Check the AppImage launcher can be run by anyone (Linux)
         if: matrix.platform == 'ubuntu-22.04'
@@ -112,7 +170,7 @@ jobs:
       # the signatures Tauri makes as BAD. Requires the secrets RPM_SIGNING_KEY
       # (ASCII-armored private key) and RPM_SIGNING_KEY_PASSPHRASE.
       - name: Sign the RPM (Linux)
-        if: matrix.platform == 'ubuntu-22.04'
+        if: ${{ matrix.platform == 'ubuntu-22.04' && (startsWith(github.ref, 'refs/tags/v') || inputs.signed) }}
         env:
           RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
           RPM_SIGNING_KEY_PASSPHRASE: ${{ secrets.RPM_SIGNING_KEY_PASSPHRASE }}
@@ -165,6 +223,23 @@ jobs:
           # Windows
           find src-tauri/target -type f \( -name '*.msi' -o -name '*.msi.sig' -o -name '*-setup.exe' -o -name '*-setup.exe.sig' \) -exec cp {} ../bundles/ \; || true
 
+      - name: Test Windows MSI installation
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem ../bundles -Filter *.msi | Select-Object -First 1
+          if (-not $msi) { throw "Windows MSI was not built" }
+          $log = Join-Path $env:RUNNER_TEMP "noteriv-msi-install.log"
+          $arguments = '/i "{0}" /qn /norestart /L*v "{1}"' -f $msi.FullName, $log
+          $installed = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+          if ($installed.ExitCode -notin @(0, 3010)) {
+            if (Test-Path $log) { Get-Content $log -Tail 100 }
+            throw "Windows MSI installation failed with exit code $($installed.ExitCode)"
+          }
+          if (Select-String -Path $log -Pattern 'Warning\s+1946') {
+            throw "Windows MSI reported a shortcut property warning"
+          }
+
       - name: Package Windows portable (lite)
         if: matrix.platform == 'windows-latest'
         shell: pwsh
@@ -189,14 +264,179 @@ jobs:
           Write-Host "Created $zip"
 
       - uses: actions/upload-artifact@v4
+        id: desktop-bundle
         with:
           name: bundles-${{ matrix.platform }}
           path: bundles/
+          if-no-files-found: error
+
+      - name: Link to desktop installers
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ steps.desktop-bundle.outputs.artifact-url }}
+          PLATFORM: ${{ matrix.platform }}
+        run: printf '[Download Noteriv installers (%s)](%s)\n' "$PLATFORM" "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  android-apk:
+    name: Android test APK
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: phone
+    env:
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: phone/package-lock.json
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: npm test
+      - run: npx --no-install expo prebuild --clean --platform android --no-install
+      - name: Read the locked React Native Android toolchain
+        id: sdk
+        shell: python
+        run: |
+          import os, tomllib
+          with open('node_modules/react-native/gradle/libs.versions.toml', 'rb') as source:
+              versions = tomllib.load(source)['versions']
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for name in ('compileSdk', 'buildTools', 'ndkVersion'):
+                  print(f'{name}={versions[name]}', file=output)
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools platforms;android-${{ steps.sdk.outputs.compileSdk }}.0 build-tools;${{ steps.sdk.outputs.buildTools }} ndk;${{ steps.sdk.outputs.ndkVersion }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/noteriv-git -> target
+      - name: Build native Git for Android
+        working-directory: crates/noteriv-git
+        env:
+          NDK_VERSION: ${{ steps.sdk.outputs.ndkVersion }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          cargo install cargo-ndk --locked
+          cargo ndk -t arm64-v8a -o ../../phone/modules/noteriv-git/android/src/main/jniLibs \
+            build --release --locked
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build standalone release APK
+        working-directory: phone/android
+        # The x86_64 emulator translates ARM64 but SoLoader searches the
+        # x86_64 APK path. Extracted libraries let it load the ARM64 build.
+        run: >-
+          ./gradlew --no-daemon :app:assembleRelease
+          -PreactNativeArchitectures=arm64-v8a -Pexpo.useLegacyPackaging=true
+      - name: Verify release APK and embedded JavaScript
+        shell: bash
+        env:
+          BUILD_TOOLS: ${{ steps.sdk.outputs.buildTools }}
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          # Both build variants use the signing key bundled in the Expo template.
+          signer=$("$tools/apksigner" verify --print-certs "$apk")
+          actual_signer=$(awk -F ': ' '/^(Signer #[0-9]+|V[0-9]+(\.[0-9]+)? Signer):? certificate SHA-256 digest:/ {print tolower($NF)}' <<< "$signer" | sort -u)
+          expected_signer=$(keytool -exportcert -keystore android/app/debug.keystore \
+            -alias androiddebugkey -storepass android | sha256sum | cut -d ' ' -f 1)
+          if [[ "$actual_signer" != "$expected_signer" ]]; then
+            echo "Expected signing certificate $expected_signer"
+            echo "$signer"
+            exit 1
+          fi
+          badging=$("$tools/aapt" dump badging "$apk")
+          if grep -q '^application-debuggable' <<< "$badging"; then
+            echo 'Expected a non-debuggable release APK'
+            exit 1
+          fi
+          unzip -t "$apk" 'assets/index.android.bundle' 'lib/arm64-v8a/libreactnative.so' \
+            'lib/arm64-v8a/libnoteriv_git.so' 'lib/arm64-v8a/libonyx_pen_touch_reader.so' 'lib/arm64-v8a/libdigitalink.so'
+          mkdir -p ../bundles
+          cp "$apk" ../bundles/Noteriv-android-arm64.apk
+      - name: Enable Android emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify the ARM64 APK starts
+        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          script: bash phone/scripts/check-android-launch.sh bundles/Noteriv-android-arm64.apk
+      - name: Upload Android startup diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-startup-diagnostics
+          path: ${{ runner.temp }}/noteriv-android-launch/
+          if-no-files-found: ignore
+      - name: Upload installable APK
+        id: apk
+        uses: actions/upload-artifact@v7
+        with:
+          path: bundles/Noteriv-android-arm64.apk
+          archive: false
+          if-no-files-found: error
+      - name: Link to the APK
+        env:
+          APK_URL: ${{ steps.apk.outputs.artifact-url }}
+        run: printf '[Download Noteriv for Android (ARM64)](%s)\n' "$APK_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  ios:
+    name: iOS simulator
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: phone/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/noteriv-git -> target
+          cache-on-failure: true
+      - run: npm ci
+        working-directory: phone
+      - run: npm run build:git:ios
+        working-directory: phone
+      - run: npx expo prebuild --platform ios --no-install
+        working-directory: phone
+      - run: pod install
+        working-directory: phone/ios
+      - run: |
+          if ! xcodebuild -workspace noteriv.xcworkspace -scheme noteriv -sdk iphonesimulator -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build > xcodebuild.log 2>&1; then
+            grep -n -C 3 -E 'error:|Undefined symbols|BUILD FAILED' xcodebuild.log | tail -n 150 || true
+            tail -n 30 xcodebuild.log
+            exit 1
+          fi
+          tail -n 10 xcodebuild.log
+        working-directory: phone/ios
 
   # Sideloadable APK built with EAS using the project's stored Android
   # credentials. Requires an EXPO_TOKEN secret; skipped until it is set, and
   # a failure here never blocks the desktop release.
-  android:
+  android-release:
+    name: Android release APK (EAS)
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     continue-on-error: true
     defaults:
@@ -258,6 +498,7 @@ jobs:
   # job runs on a manual run too, so a rehearsal proves the signatures before a
   # tag needs them.
   updater:
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.signed
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -289,7 +530,7 @@ jobs:
 
   release:
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' && needs.updater.result == 'success' }}
-    needs: [build, updater, android]
+    needs: [build, updater, android-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -298,10 +539,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Every job's files, with latest.json from the updater job among them.
+      # Download only release bundles, including latest.json from the updater job.
       - uses: actions/download-artifact@v4
         with:
           path: bundles/
+          pattern: bundles-*
           merge-multiple: true
 
       - name: Create Release

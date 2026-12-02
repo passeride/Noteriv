@@ -1,9 +1,11 @@
 import {
-  COMMUNITY_SOURCE, PLUGIN_SOURCES_PATH, fetchPluginCatalog, installCatalogPlugin,
-  parsePluginSource, parseStoredPluginSources, sourceKey,
-  type CatalogPlugin, type PluginSource,
+  COMMUNITY_SOURCE, PLUGIN_SOURCES_PATH, fetchPluginCatalogs, installVaultCatalogPlugin, findCatalogUpdates, catalogPluginKey, pluginSourceLabel,
+  parsePluginSource, parseStoredPluginSources, samePluginSource, sourceKey,
+  type CatalogPlugin, type PluginSource, type PluginCatalogs,
 } from "../../../packages/plugin-catalog/catalog";
 import { relativePathFromVault } from "@/lib/knowledge/path-safety";
+import { readHandwriting } from "../../../packages/document-ocr/vision";
+import type { PathActivity } from "../../../packages/git-client/path-history";
 // ─── Plugin System for Noteriv ───
 // Plugins live in {vaultPath}/.noteriv/plugins/{plugin-id}/
 // Each plugin has a manifest.json and a main.js entry file.
@@ -27,6 +29,7 @@ export interface PluginManifest {
   description: string;  // what the plugin does
   author: string;
   minAppVersion?: string;
+  catalogSource?: PluginSource;
   main: string;         // entry JS file relative to plugin dir
   // Fenced code-block languages this plugin renders (e.g. ["chessboard"]).
   // Optional hint used on mobile before the plugin registers its renderers.
@@ -44,7 +47,11 @@ export interface PluginInstance {
 
 export interface PluginAPI {
   assets: { readText: (name: string) => Promise<string | null> };
+  ocr: { readHandwriting: typeof readHandwriting };
   vault: {
+    createBinary: (path: string, base64: string) => Promise<boolean>;
+    readBinary: (path: string) => Promise<Uint8Array | null>;
+    gitHistory: (folder?: string) => Promise<PathActivity[]>;
     read: (path: string) => Promise<string | null>;
     write: (path: string, content: string) => Promise<boolean>;
     list: (dir?: string) => Promise<{ path: string; name: string; isDir: boolean }[]>;
@@ -158,7 +165,7 @@ export class PluginManager {
   private uiChangeHandler: (() => void) | null = null;
 
   constructor(
-    private vaultPath: string,
+    readonly vaultPath: string,
     private getEditorState: () => EditorState | null
   ) {}
 
@@ -426,6 +433,13 @@ export class PluginManager {
     return manifest;
   }
 
+  async installFromCatalog(entry: CatalogPlugin, update: boolean): Promise<void> {
+    await installCommunityPlugin(this.vaultPath, entry, update);
+    if (update) await this.unloadPlugin(entry.id);
+    else await this.setPluginEnabled(entry.id, true);
+    await this.loadAllEnabled();
+  }
+
   // ── Uninstall plugin ──
 
   async uninstallPlugin(id: string): Promise<void> {
@@ -467,7 +481,29 @@ export class PluginManager {
           return text;
         },
       },
+      ocr: { readHandwriting },
       vault: {
+        createBinary: async (path: string, content: string) => {
+          if (!window.electronAPI) return false;
+          const result = await window.electronAPI.gitNative<boolean>({
+            action: "pluginVault", operation: "createBinary", dir: manager.vaultPath, path, content,
+          });
+          if (result) manager.emitFile("file-create", `${manager.vaultPath}/${path}`);
+          return result;
+        },
+        readBinary: async (path: string) => {
+          if (!window.electronAPI) return null;
+          const base64 = await window.electronAPI.gitNative<string | null>({
+            action: "pluginVault", operation: "readBinary", dir: manager.vaultPath, path,
+          });
+          return base64 === null ? null : Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+        },
+        gitHistory: async (folder = "") => {
+          if (!window.electronAPI) return [];
+          return window.electronAPI.gitNative<PathActivity[]>({
+            action: "pathActivity", dir: manager.vaultPath, path: folder,
+          });
+        },
         read: async (path: string): Promise<string | null> => {
           if (!window.electronAPI) return null;
           const fullPath = `${manager.vaultPath}/${path}`;
@@ -713,8 +749,8 @@ export class PluginManager {
 
 // ── Community plugins ──
 
-export { COMMUNITY_SOURCE, fetchPluginCatalog, parsePluginSource, sourceKey };
-export type { CatalogPlugin, PluginSource };
+export { COMMUNITY_SOURCE, fetchPluginCatalogs, findCatalogUpdates, catalogPluginKey, pluginSourceLabel, parsePluginSource, samePluginSource, sourceKey };
+export type { CatalogPlugin, PluginSource, PluginCatalogs };
 
 export async function loadPluginSources(vaultPath: string): Promise<PluginSource[]> {
   const fs = window.electronAPI;
@@ -729,18 +765,27 @@ export async function savePluginSources(vaultPath: string, sources: PluginSource
   }
 }
 
-export async function installCommunityPlugin(vaultPath: string, entry: CatalogPlugin): Promise<void> {
+export async function installCommunityPlugin(vaultPath: string, entry: CatalogPlugin, update: boolean): Promise<void> {
   const fs = window.electronAPI;
   if (!fs) throw new Error("The vault file API is unavailable.");
+
+  if (!samePluginSource(entry.source, COMMUNITY_SOURCE) &&
+      !(await loadPluginSources(vaultPath)).some(source => samePluginSource(source, entry.source))) {
+    throw new Error("This plugin source is no longer configured.");
+  }
 
   const plugins = `${vaultPath}/${PLUGINS_DIR}`;
   const target = `${plugins}/${entry.id}`;
   const stage = `${vaultPath}/.noteriv/.plugin-install-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  await installCatalogPlugin(entry, {
+  const backup = stage + "-previous";
+  await installVaultCatalogPlugin(entry, {
+    target, stage, backup,
     hasPlugin: async () => (await fs.readDir(plugins)).some(file => file.name.toLowerCase() === entry.id.toLowerCase()),
     createStage: async () => await fs.createDir(plugins) && await fs.createDir(stage),
     write: (name, content) => fs.writeFile(`${stage}/${name}`, content),
-    publish: () => fs.rename(stage, target),
+    readInstalledManifest: () => fs.readFile(target + "/manifest.json"),
+    move: (from, to) => fs.rename(from, to),
     discardStage: () => fs.deleteDir(stage),
-  });
+    discardBackup: () => fs.deleteDir(backup),
+  }, update);
 }

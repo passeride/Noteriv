@@ -1,8 +1,8 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tauri::Manager;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::AppState;
+use crate::{scope::PathScope, AppState};
 
 /// Whether a link may be handed to the system to open: a web page, or a mail
 /// or phone link, which open the mail program or the dialler. Nothing else
@@ -53,9 +53,48 @@ pub async fn shell_open_path(app: tauri::AppHandle, file_path: String) -> Result
         .map_err(|e| e.to_string())
 }
 
+fn location_to_reveal(scope: &PathScope, path: &Path) -> Result<PathBuf, String> {
+    let unavailable = || "This file or folder is unavailable.".to_string();
+    let path = dunce::canonicalize(path).map_err(|_| unavailable())?;
+    if !scope.is_allowed(&path) {
+        return Err(unavailable());
+    }
+    Ok(path)
+}
+
+/// Select an existing item in the file manager without opening the item itself.
+#[tauri::command]
+pub async fn shell_reveal_path(app: tauri::AppHandle, file_path: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let path = location_to_reveal(&state.scope, Path::new(&file_path))?;
+    tauri_plugin_opener::reveal_item_in_dir(path)
+        .map_err(|error| format!("Could not open the file location. {error}"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_openable_url;
+    use super::{is_openable_url, location_to_reveal, PathScope};
+
+    #[test]
+    fn reveal_uses_the_vault_item_without_granting_permission_to_launch_it() {
+        let scratch = std::env::temp_dir().join(format!("noteriv-reveal-{}", rand::random::<u64>()));
+        let root = scratch.join("Vault");
+        std::fs::create_dir_all(&root).unwrap();
+        let scope = PathScope::default();
+        scope.grant(root.to_str().unwrap());
+        let file = root.join("A note, with spaces.md");
+        std::fs::write(&file, "").unwrap();
+
+        assert_eq!(
+            location_to_reveal(&scope, &file).unwrap(),
+            dunce::canonicalize(&file).unwrap()
+        );
+        assert!(!scope.is_openable(&file));
+        assert!(location_to_reveal(&scope, &root.join("Missing.md")).is_err());
+        assert!(location_to_reveal(&scope, &scratch).is_err());
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
 
     #[test]
     fn web_mail_and_phone_links_open() {

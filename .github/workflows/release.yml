@@ -136,7 +136,7 @@ jobs:
       - name: Build downloadable test installers
         if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.signed }}
         shell: bash
-        run: npm exec -- tauri build ${{ matrix.args }}
+        run: npm exec -- tauri build ${{ matrix.args }} ${{ matrix.platform == 'macos-latest' && '--bundles app' || '' }}
 
       - name: Build signed release installers
         if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.signed }}
@@ -144,7 +144,12 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm exec -- tauri build --config src-tauri/tauri.release.conf.json ${{ matrix.args }}
+        run: npm exec -- tauri build --config src-tauri/tauri.release.conf.json ${{ matrix.args }} ${{ matrix.platform == 'macos-latest' && '--bundles app' || '' }}
+
+      - name: Package the macOS disk image
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: bash scripts/package-macos-dmg.sh
 
       - name: Check the AppImage launcher can be run by anyone (Linux)
         if: matrix.platform == 'ubuntu-22.04'

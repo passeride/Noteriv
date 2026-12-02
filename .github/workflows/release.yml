@@ -398,8 +398,8 @@ jobs:
 
   ios:
     name: iOS simulator
-    # Expo SDK 58 builds against the iOS 27 SDK.
-    runs-on: xcode-27
+    # Expo SDK 58 requires Xcode 26.4 or later.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

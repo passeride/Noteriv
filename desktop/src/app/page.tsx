@@ -3250,6 +3250,7 @@ function Home() {
           <Sidebar
             decorationFor={decorationFor}
             onEditDecoration={editDecoration}
+            onLocationError={showStatusNote}
             onRecoverDeleted={() => setShowGitRecovery(true)}
             onFileHistory={(path) => { void openFile(path).then(() => setShowNoteHistory(true)); }}
             vault={activeVault}

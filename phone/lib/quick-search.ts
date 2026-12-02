@@ -7,6 +7,11 @@ type SearchIO = {
   read: (path: string) => Promise<string | null>;
 };
 
+function pathKey(uri: string): string {
+  // Native filesystem listings and encoded Git paths can escape the same filename differently.
+  try { return decodeURIComponent(uri); } catch { return uri; }
+}
+
 const yieldToUI = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 export function matchSearchFiles(files: SearchFile[], query: string): SearchFile[] {
@@ -31,7 +36,7 @@ export class QuickSearchCache {
   private length = 0;
   private revision = 0;
   private listeners = new Set<() => void>();
-  private warming?: Promise<void>;
+  private warmedRevision?: number;
 
   constructor(private io: SearchIO, private budget = 4_000_000) {}
 
@@ -53,26 +58,39 @@ export class QuickSearchCache {
   }
 
   invalidate(path: string, structure = true) {
+    this.invalidatePaths([path], structure);
+  }
+
+  invalidatePaths(paths: readonly string[], structure = true) {
     if (!this.vault) return;
-    const root = this.vault.replace(/\/$/, '');
-    const target = path.replace(/\/$/, '');
-    if (target !== root && !target.startsWith(root + '/')) return;
-    // Temporary files, Git data and plugin assets do not participate in search.
-    if (target.slice(root.length + 1).split('/').some(part => part.startsWith('.'))) return;
+    const root = pathKey(this.vault.replace(/\/$/, ''));
+    const targets = new Set(paths.map(path => pathKey(path.replace(/\/$/, ''))).filter(path =>
+      path === root || (path.startsWith(root + '/') &&
+        !path.slice(root.length + 1).split('/').some(part => part.startsWith('.')))));
+    if (!targets.size) return;
+
+    const affected = (path: string) => {
+      while (path.length > root.length) {
+        if (targets.has(path)) return true;
+        const slash = path.lastIndexOf('/');
+        if (slash < root.length) break;
+        path = path.slice(0, slash);
+      }
+      return targets.has(root);
+    };
     if (structure) this.files = undefined;
-    for (const [notePath, note] of this.notes) {
-      if (notePath !== target && !notePath.startsWith(target + '/')) continue;
-      this.notes.delete(notePath);
+    for (const [path, note] of this.notes) {
+      if (!affected(pathKey(path))) continue;
+      this.notes.delete(path);
       this.length -= note.text.length;
     }
-    for (const notePath of this.pending.keys()) {
-      if (notePath === target || notePath.startsWith(target + '/')) this.pending.delete(notePath);
+    for (const path of this.pending.keys()) {
+      if (affected(pathKey(path))) this.pending.delete(path);
     }
     this.changed();
   }
 
   private changed() {
-    this.warming = undefined;
     this.revision++;
     for (const listener of this.listeners) listener();
   }
@@ -107,19 +125,19 @@ export class QuickSearchCache {
     return promise;
   }
 
-  warm(vault: string) {
-    if (vault !== this.vault || this.warming) return;
+  async warm(vault: string, signal: AbortSignal) {
     const revision = this.revision;
-    this.warming = (async () => {
-      const files = await this.list(vault);
-      for (let i = 0; i < files.length; i += 4) {
-        if (revision !== this.revision || this.length >= this.budget) return;
-        await Promise.all(files.slice(i, i + 4).map(file => this.read(file.filePath, true)));
-        await yieldToUI();
-      }
-    })().catch(() => {
-      if (this.revision === revision) this.warming = undefined;
-    });
+    if (vault !== this.vault || this.warmedRevision === revision || signal.aborted) return;
+    const files = await this.list(vault);
+    for (let i = 0; i < files.length; i += 4) {
+      if (signal.aborted || revision !== this.revision) return;
+      if (this.length >= this.budget) break;
+      const batch = files.slice(i, i + 4).filter(file => !this.notes.has(file.filePath));
+      if (!batch.length) continue;
+      await Promise.all(batch.map(file => this.read(file.filePath, true)));
+      await yieldToUI();
+    }
+    if (!signal.aborted && revision === this.revision) this.warmedRevision = revision;
   }
 
   async search(

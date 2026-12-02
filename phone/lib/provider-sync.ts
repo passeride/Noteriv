@@ -3,6 +3,7 @@ import { GitProvider } from '@/types';
 import { getItem, setItem, KEYS } from './storage';
 import { getVaults } from './vault';
 import { quickSearch } from '@/lib/file-system';
+import { vaultFileUri } from './sync-state';
 import { finishGitSyncActivity, showGitSyncProgress, startGitSyncActivity, type NativeGitProgress } from './git-sync-progress';
 import { refresh, type OAuthConfig, type OAuthToken, type OAuthIO } from '../../packages/git-client/oauth';
 
@@ -10,6 +11,7 @@ export type SyncProvider = GitProvider;
 export interface NativeStatus {
   isRepo: boolean; branch: string | null; remote: string | null;
   inProgress: boolean; pulled: number; pushed: number;
+  pulledPaths?: string[];
   syncBranch?: string | null;
   changes: number; changedFiles: string[]; conflicts: string[];
   ahead: number; behind: number; mergePending: boolean; historyPending?: boolean;
@@ -137,9 +139,10 @@ async function run(action: string, vaultPath: string, token: string, remote: str
       }, 350);
     }
     const status = await native({ action, dir, credentials, progressId, quickStart: detectProvider(remote) === 'github' });
-    if (status.pulled > 0) {
+    if (status.mergePending || status.conflicts.length || (status.pulled > 0 && !status.pulledPaths?.length)) {
       quickSearch.invalidate(vaultPath);
-      quickSearch.warm(vaultPath);
+    } else if (status.pulledPaths?.length) {
+      quickSearch.invalidatePaths(status.pulledPaths.map(path => vaultFileUri(vaultPath, path)));
     }
     const errors = status.conflicts.length
       ? [`Sync paused: ${status.conflicts.length} file(s) have conflicts. Resolve them in Settings.`] : [];

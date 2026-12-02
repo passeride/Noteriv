@@ -59,12 +59,20 @@ export default function QuickLauncher({ mode, onModeChange, commands, onClose, v
       files => {
         if (!active) return;
         setListing({ vault: vaultPath, files });
-        quickSearch.warm(vaultPath);
       },
       () => { if (active) setError(true); },
     );
     return () => { active = false; };
   }, [vaultPath, isFiles, revision]);
+
+  useEffect(() => {
+    if (!isFiles || term || listing?.vault !== vaultPath) return;
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      void quickSearch.warm(vaultPath, abort.signal).catch(() => {});
+    }, 300);
+    return () => { clearTimeout(timer); abort.abort(); };
+  }, [isFiles, listing, revision, term, vaultPath]);
 
   const draftPath = draft?.path;
   const draftText = draft?.text;

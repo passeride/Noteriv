@@ -80,3 +80,35 @@ test('an invalidated read cannot replace a later result', async () => {
   assert.equal((await cache.search(vault, 'new', new AbortController().signal)).length, 1);
   assert.equal(count, 2);
 });
+
+test('invalidates a batch of pulled paths together while retaining unchanged note text', async () => {
+  const { cache, reads, texts, search } = fixture();
+  await search('test');
+  const revision = cache.version();
+  texts.set(alpha.filePath, 'pulled version');
+  cache.invalidatePaths([encodeURI(alpha.filePath), vault + '/New.md', vault + '/.git/HEAD']);
+  assert.equal(cache.version(), revision + 1);
+  assert.equal((await search('pulled'))[0].filePath, alpha.filePath);
+  assert.deepEqual(reads, [alpha.filePath, beta.filePath, alpha.filePath]);
+});
+
+test('starts with file names and stops warming when the launcher is closed', async () => {
+  const files = Array.from({ length: 8 }, (_, i) => file(vault, 'Note ' + i));
+  const abort = new AbortController();
+  const reads = [];
+  const cache = new QuickSearchCache({
+    list: async () => files,
+    read: async path => {
+      reads.push(path);
+      abort.abort();
+      return 'note';
+    },
+  });
+  cache.reset(vault);
+  assert.deepEqual(await cache.list(vault), files);
+  assert.equal(reads.length, 0);
+  await cache.warm(vault, abort.signal);
+  assert.deepEqual(reads, files.slice(0, 4).map(file => file.filePath));
+  await cache.warm(vault, new AbortController().signal);
+  assert.deepEqual(reads, files.map(file => file.filePath));
+});

@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View, Image, type ScrollViewInstance } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, View, Image, type ScrollViewInstance } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Paths } from 'expo-file-system';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
@@ -22,6 +22,10 @@ import { GitSyncProgress } from '@/components/GitSyncProgress';
 import { useGitSyncActivity } from '@/lib/git-sync-progress';
 import type { EditorCommand } from '@/components/QuickLauncher';
 
+type FolderEntries = Map<string, FileEntry[]>;
+// The source listing changes on refresh or sync. Keep only the last drawer
+// snapshot for each live listing, so a slow reopen can paint familiar rows.
+const drawerFolders = new WeakMap<FileEntry[], { key: string; folders: FolderEntries }>();
 const fileLocations = new Map<string, { folder: string; expanded: Set<string> }>();
 const directoryUri = (path: string) => path.endsWith('/') ? path : path + '/';
 
@@ -61,7 +65,7 @@ export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPat
   startCreating = false, ref, open, motion, tools }: FileDrawerProps) {
   const gitActivity = useGitSyncActivity();
   const { colors, metrics } = useTheme();
-  const { workspace, updateWorkspace, files } = useApp();
+  const { workspace, updateWorkspace, files, currentDir } = useApp();
   const root = directoryUri(vaultPath);
   const saved = workspace.fileDrawerPosition;
   const remembered = opening === 'remember' && saved?.breadcrumbs === navigateIntoFolders &&
@@ -111,10 +115,37 @@ export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPat
   }));
   const shade = useAnimatedStyle(() => ({ opacity: progress.value }));
 
-  const folders = useMemo(() => {
-    const result = new Map<string, FileEntry[]>();
+  const [canReadFolders, setCanReadFolders] = useState(false);
+  useEffect(() => {
+    // Let the drawer and its animation mount before crossing into the filesystem.
+    let readFrame: number | undefined;
+    const paintFrame = requestAnimationFrame(() => {
+      readFrame = requestAnimationFrame(() => setCanReadFolders(true));
+    });
+    return () => {
+      cancelAnimationFrame(paintFrame);
+      if (readFrame !== undefined) cancelAnimationFrame(readFrame);
+    };
+  }, []);
+
+  const listFolder = navigateIntoFolders ? folder : root;
+  const withMtime = sortMode === 'last-change';
+  const snapshotKey = JSON.stringify([listFolder, withMtime, navigateIntoFolders ? null : [...expanded]]);
+  const { folders, hasListing } = useMemo(() => {
+    const result: FolderEntries = new Map();
+    if (!canReadFolders) {
+      const snapshot = drawerFolders.get(files);
+      if (snapshot?.key === snapshotKey) return { folders: snapshot.folders, hasListing: true };
+      if (!withMtime && listFolder === directoryUri(currentDir) && files[0] &&
+          listFolder === directoryUri(Paths.dirname(files[0].path.replace(/\/$/, ''))) &&
+          (navigateIntoFolders || expanded.size === 0)) {
+        result.set(listFolder, files);
+      }
+      return { folders: result, hasListing: result.size > 0 };
+    }
+
     const collect = (dir: string) => {
-      const entries = readDir(dir, sortMode === 'last-change');
+      const entries = readDir(dir, withMtime);
       result.set(dir, entries);
       if (!navigateIntoFolders) {
         for (const entry of entries) {
@@ -123,14 +154,19 @@ export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPat
         }
       }
     };
-    collect(navigateIntoFolders ? folder : root);
-    return result;
-  // Files and revision invalidate metadata after sync or drawer changes.
+    collect(listFolder);
+    return { folders: result, hasListing: true };
+  // Revision also invalidates metadata after drawer changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navigateIntoFolders, folder, root, expanded, sortMode, revision, files]);
+  }, [canReadFolders, navigateIntoFolders, listFolder, expanded, withMtime, revision, files, currentDir, snapshotKey]);
+
+  useEffect(() => {
+    if (canReadFolders) drawerFolders.set(files, { key: snapshotKey, folders });
+  }, [canReadFolders, files, snapshotKey, folders]);
   const [manual, setManual] = useState<{ folders: typeof folders; orders: Map<string, string[]> }>();
   const [changes, setChanges] = useState<{ folders: typeof folders; dates: Record<string, number> }>();
   useEffect(() => {
+    if (!canReadFolders) return;
     let cancelled = false;
     if (sortMode === 'manual') {
       void Promise.all([...folders.keys()].map(async dir =>
@@ -144,7 +180,7 @@ export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPat
         .catch(() => undefined);
     }
     return () => { cancelled = true; };
-  }, [folders, sortMode, vaultPath]);
+  }, [canReadFolders, folders, sortMode, vaultPath]);
   const tree = useMemo(() => {
     const sortedFolder = (dir: string) => {
       const entries = folders.get(dir) ?? [];
@@ -202,8 +238,9 @@ export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPat
     else next.add(path);
     goToFolder(path, next);
   };
-  const banner = useMemo(() => readDecorations(vaultPath)[vaultRelativePath(vaultPath, folder).replace(/\/$/, '')]?.banner,
-    [vaultPath, folder, revision]);
+  const banner = useMemo(() => canReadFolders
+    ? readDecorations(vaultPath)[vaultRelativePath(vaultPath, folder).replace(/\/$/, '')]?.banner
+    : undefined, [canReadFolders, vaultPath, folder, revision]);
   const refresh = () => {
     setLocation(current => {
       const path = existingFolder(root, current.folder);
@@ -304,12 +341,13 @@ export default function FileDrawer({ vaultPath, vaultName, notePath, editIconPat
             </ScrollView>}
             {banner && <Image source={{ uri: vaultFileUri(vaultPath, banner) }} resizeMode="cover"
               style={{ width: '100%', height: 80 }} />}
-            <NotesList key={navigateIntoFolders ? folder : root} files={tree.entries} indentation={tree.indentation} expanded={navigateIntoFolders ? undefined : expanded}
+            {hasListing ? <NotesList key={navigateIntoFolders ? folder : root} files={tree.entries} indentation={tree.indentation} expanded={navigateIntoFolders ? undefined : expanded}
               currentDir={folder} vaultPath={vaultPath} selectedPath={notePath} editIconPath={editIconPath}
               initialOffset={listStart.offset} focusSelected={listStart.focus} onScrollOffset={value => { latestOffset.current = value; }}
               sortMode={sortMode} onSortModeChange={setSortMode} onReorder={reorder}
               isAtRoot onNavigateUp={() => {}} onFolderPress={chooseFolder}
               onFilePress={entry => { dismiss(); onOpenNote(entry.path); }} onRefresh={refresh} onPullToRefresh={pullToRefresh} />
+              : <View style={styles.loading}><ActivityIndicator color={colors.textMuted} accessibilityLabel="Loading files" /></View>}
           </>}
         {mode === 'files' && <Pressable accessibilityRole="button" accessibilityLabel="Create a note or folder in the selected folder"
           onPress={() => setCreating(true)} style={[styles.create, { borderColor: colors.border }]}>
@@ -338,6 +376,7 @@ const styles = StyleSheet.create({
   breadcrumb: { flexDirection: 'row', alignItems: 'center' },
   crumbLabel: { paddingHorizontal: 6, paddingVertical: 10, maxWidth: 180 },
   action: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 16 },
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   create: { minHeight: 44, paddingHorizontal: 12, borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row', alignItems: 'center', gap: 5 },
 });

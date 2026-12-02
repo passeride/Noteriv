@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef, createContext, useContext, type CSSProperties } from "react";
+import { memo, useState, useEffect, useCallback, useRef, createContext, useContext, type CSSProperties } from "react";
 import type { FileDecoration } from "@/lib/file-decorations";
 import { FILE_SORTS, sortFileEntries, type FileSort } from "@/lib/file-list";
 import { childPath, fileNameOf, noteTitleOf, parentFolderOf } from "@/lib/file-path";
@@ -362,7 +362,7 @@ function FolderItem({
   );
 }
 
-export default function Sidebar({
+function Sidebar({
   vault,
   currentFile,
   onFileSelect,
@@ -1079,3 +1079,5 @@ export default function Sidebar({
     </FileSortContext.Provider>
   );
 }
+
+export default memo(Sidebar);

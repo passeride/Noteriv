@@ -86,6 +86,7 @@ def main():
     parser.add_argument("folder", type=pathlib.Path, help="the folder that holds the release files and their .sig files")
     parser.add_argument("tag", help="the release tag, such as v3.0.2")
     parser.add_argument("-o", "--output", type=pathlib.Path, help="where to write (default: latest.json in the folder)")
+    parser.add_argument("--skip-macos", action="store_true", help="omit macOS entries while its release build is paused")
     args = parser.parse_args()
 
     if not args.tag.startswith("v") or not args.tag[1:2].isdigit():
@@ -96,6 +97,8 @@ def main():
 
     platforms = {}
     for what, pattern, versioned, names in FILES:
+        if args.skip_macos and names[0].startswith("darwin-"):
+            continue
         found = sorted(args.folder.glob(pattern))
         if len(found) != 1:
             fail(f"Expected one file for {what} ({pattern}), found {len(found)}: {[f.name for f in found]}")

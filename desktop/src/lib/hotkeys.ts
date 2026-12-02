@@ -44,6 +44,7 @@ export type HotkeyAction =
   | "insertTable"
   // Sync
   | "gitSync"
+  | "gitSyncBranch"
   // Daily notes
   | "dailyNote"
   // Outline
@@ -173,6 +174,7 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
 
   // Sync
   { action: "gitSync", label: "Sync Now", keys: "Ctrl+Shift+G", category: "Sync" },
+  { action: "gitSyncBranch", label: "Choose Git Sync Branch", keys: "", category: "Sync" },
 
   // Daily notes
   { action: "dailyNote", label: "Open Daily Note", keys: "Ctrl+D", category: "Navigation" },

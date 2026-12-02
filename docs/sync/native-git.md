@@ -129,6 +129,33 @@ Branch and pull request runs upload an installable ARM64 Android test APK with
 the JavaScript bundle and native libraries. Tagged releases use the EAS APK job
 when Expo credentials are configured.
 
+## First sync on mobile and large vaults
+
+For a new local Git branch with no local commits or files to commit, the first
+GitHub sync over HTTPS downloads the current revision of the selected branch.
+Open and edit the files while the vault still shows that history is pending.
+**Download history** (or the next sync) fetches the rest of that branch before
+uploading local commits. If history download is interrupted, the files already
+checked out are still usable. An existing vault with local commits goes through
+the regular merge path. Older revisions and file recovery can only use history
+that has already downloaded.
+
+The app reports Git objects and transfer bytes during download, and file counts
+while applying the checkout. Manual sync keeps the display awake while Noteriv
+is in the foreground. Switching apps or manually locking the phone is subject to
+the operating system's app suspension rules. A later sync can continue from the
+last completed phase. Git can retry a dropped fetch, but a partially downloaded
+pack is not an independently resumable file.
+
+Large attachments still present in the current revision are part of the first
+Git fetch. [Git LFS](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-git-large-file-storage)
+puts binary content behind pointers. Noteriv's native Git adapter does not yet
+hydrate those pointers or upload LFS objects. Supporting LFS would need verified
+per-object downloads and uploads using the server's LFS API, a local cache, and
+explicit handling of attachments that are unavailable offline. Existing Git
+history needs a separate migration if its older binary versions are also to move
+to LFS.
+
 ## Reuse and attribution
 
 This implementation retains upstream Noteriv's IPC/API shape. The mobile secure

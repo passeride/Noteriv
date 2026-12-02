@@ -21,11 +21,17 @@ struct Request {
     operation: Option<String>,
     plugin_id: Option<String>,
     content: Option<String>,
+    progress_id: Option<String>,
+    from_seconds: Option<i64>,
+    until_seconds: Option<i64>,
+    #[serde(default)]
+    quick_start: bool,
 }
 fn execute(request: &str) -> Result<Value> {
     let req: Request = serde_json::from_str(request).map_err(|_| fail("Invalid Git request"))?;
     let path = Path::new(&req.dir);
     match req.action.as_str() {
+        "progress" => Ok(json!(req.progress_id.as_deref().and_then(progress::read))),
         "pluginAsset" => plugin_vault::read_asset(
             path,
             req.plugin_id.as_deref().unwrap_or(""),
@@ -63,10 +69,22 @@ fn execute(request: &str) -> Result<Value> {
             Ok(json!(true))
         }
         "status" => Ok(json!(status(path)?)),
+        "prepareSyncBranch" => {
+            prepare_sync_branch(path, req.branch.as_deref().unwrap_or(""))?;
+            Ok(json!(status(path)?))
+        }
+        "remoteBranches" => Ok(json!(origin_branches(path, &req.credentials)?)),
+        "switchBranch" => {
+            switch_sync_branch(path, req.branch.as_deref().unwrap_or(""), &req.credentials)?;
+            Ok(json!(status(path)?))
+        }
         "history" => Ok(json!(history(path, 100)?)),
-        "pathActivity" => Ok(json!(path_activity(
+        "pathActivity" => Ok(json!(path_activity_in_range(
             path,
-            req.path.as_deref().unwrap_or("")
+            req.path.as_deref().unwrap_or(""),
+            req.from_seconds
+                .zip(req.until_seconds)
+                .map(|(from, until)| from..until),
         )?)),
         "lastChanges" => Ok(json!(last_changes(
             path,
@@ -93,12 +111,20 @@ fn execute(request: &str) -> Result<Value> {
             req.path.as_deref().unwrap_or(""),
             req.side.as_deref().unwrap_or("")
         )?)),
-        _ => Ok(json!(run(
-            path,
-            &req.action,
-            &req.credentials,
-            req.message.as_deref().unwrap_or("Sync notes")
-        )?)),
+        _ => {
+            let progress = req
+                .progress_id
+                .as_deref()
+                .and_then(progress::Progress::start);
+            Ok(json!(run_with_progress(
+                path,
+                &req.action,
+                &req.credentials,
+                req.message.as_deref().unwrap_or("Sync notes"),
+                req.quick_start,
+                progress.as_ref(),
+            )?))
+        }
     }
 }
 pub fn dispatch(request: &str) -> String {

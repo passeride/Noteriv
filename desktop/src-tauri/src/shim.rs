@@ -91,6 +91,8 @@ pub const SHIM_JS: &str = r#"
       isSetupComplete: function () { return invoke("vault_is_setup_complete"); },
       getVaults: function () { return invoke("vault_get_all"); },
       getActiveVault: function () { return invoke("vault_get_active"); },
+      gitHubBranches: function (remote, username, token) { return invoke("vault_github_branches", { remote: remote, username: username, token: token }); },
+      cloneGitHubVault: function (data) { return invoke("vault_clone_github", { data: data }); },
       createVault: function (data) { return invoke("vault_create", { data: data }); },
       updateVault: function (id, updates) { return invoke("vault_update", { args: { id: id, updates: updates } }); },
       deleteVault: function (id) { return invoke("vault_delete", { id: id }); },

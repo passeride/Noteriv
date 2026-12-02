@@ -9,6 +9,7 @@ import { AppState } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import 'react-native-reanimated';
 import { PluginUpdateProvider } from '@/components/PluginUpdateNotice';
+import { GitSyncOverlay } from '@/components/GitSyncProgress';
 import { MobilePluginHost } from '@/components/MobilePluginHost';
 
 export const unstable_settings = { anchor: 'index' };
@@ -219,7 +220,10 @@ export default function RootLayout() {
         <SaveOnBackground />
         <AppThemeWrapper>
           <MobilePluginHost>
-            <PluginUpdateProvider><ThemedNavigation /></PluginUpdateProvider>
+            <PluginUpdateProvider>
+              <ThemedNavigation />
+              <GitSyncOverlay />
+            </PluginUpdateProvider>
           </MobilePluginHost>
         </AppThemeWrapper>
       </AppProvider>

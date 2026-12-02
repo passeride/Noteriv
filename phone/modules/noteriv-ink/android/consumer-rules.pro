@@ -15,3 +15,9 @@
 -dontwarn org.slf4j.impl.StaticLoggerBinder
 -dontwarn org.slf4j.impl.StaticMDCBinder
 -dontwarn org.slf4j.impl.StaticMarkerBinder
+
+
+# ComponentDiscovery instantiates these manifest-named classes reflectively.
+# Retain their constructors explicitly in release builds using R8 full mode.
+-keep class com.google.mlkit.common.internal.CommonComponentRegistrar { public <init>(); }
+-keep class com.google.mlkit.vision.digitalink.recognition.internal.DigitalInkRecognitionRegistrar { public <init>(); }

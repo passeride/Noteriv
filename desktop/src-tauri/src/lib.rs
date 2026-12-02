@@ -156,6 +156,8 @@ pub fn run() {
             commands_vault::vault_get_all,
             commands_vault::vault_get_active,
             commands_vault::vault_create,
+            commands_vault::vault_clone_github,
+            commands_vault::vault_github_branches,
             commands_vault::vault_update,
             commands_vault::vault_delete,
             commands_vault::vault_set_active,

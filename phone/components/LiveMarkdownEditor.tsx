@@ -443,6 +443,13 @@ export default function LiveMarkdownEditor({
   } | null>(null);
   const activeSegmentRef = useRef<LiveMarkdownSegment | null>(null);
   useEffect(() => {
+    if (keyboard.visible) return;
+    // Once the keyboard closes, return the edited line to its rendered
+    // form so links in that line become tappable again.
+    pendingSelectionRef.current = null;
+    setActiveSelection(null);
+  }, [keyboard.visible]);
+  useEffect(() => {
     if (!notePath || !onWritingSelection) return;
     const subscription = pluginEvents.addListener('selection', ({ path, range }) => {
       if (path !== notePath || !activeSegmentRef.current) return;
@@ -1428,7 +1435,6 @@ export default function LiveMarkdownEditor({
               colors={colors}
               onLinkPress={onLinkPress}
               onWikiLinkPress={onWikiLinkPress}
-              linkPressMode="longPress"
               style={{
                 color: colors.textPrimary,
                 fontWeight: '700',
@@ -1452,7 +1458,6 @@ export default function LiveMarkdownEditor({
                 colors={colors}
                 onLinkPress={onLinkPress}
                 onWikiLinkPress={onWikiLinkPress}
-                linkPressMode="longPress"
                 style={{
                   color: colors.textSecondary,
                   lineHeight,
@@ -1489,7 +1494,6 @@ export default function LiveMarkdownEditor({
                   colors={colors}
                   onLinkPress={onLinkPress}
                   onWikiLinkPress={onWikiLinkPress}
-                  linkPressMode="longPress"
                   style={{
                     color: info.checked ? colors.textMuted : colors.textPrimary,
                     lineHeight,
@@ -1515,7 +1519,6 @@ export default function LiveMarkdownEditor({
                   colors={colors}
                   onLinkPress={onLinkPress}
                   onWikiLinkPress={onWikiLinkPress}
-                  linkPressMode="longPress"
                   style={{ color: colors.textPrimary, lineHeight }}
                 />
               </View>
@@ -1542,7 +1545,6 @@ export default function LiveMarkdownEditor({
               colors={colors}
               onLinkPress={onLinkPress}
               onWikiLinkPress={onWikiLinkPress}
-              linkPressMode="longPress"
               style={{ color: colors.textPrimary, lineHeight }}
             />
           );

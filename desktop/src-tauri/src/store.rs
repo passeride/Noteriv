@@ -40,7 +40,7 @@ impl Default for AppConfig {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -49,7 +49,7 @@ fn now_ms() -> u64 {
 
 /// Matches the JS store.js generateId():
 ///   Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
-fn generate_id() -> String {
+pub(crate) fn generate_id() -> String {
     let now = now_ms();
     let mut rng = rand::thread_rng();
     let suffix: String = (0..6)
@@ -153,6 +153,18 @@ pub fn create_vault(input: CreateVaultInput) -> Vault {
     vault
 }
 
+pub(crate) fn register_cloned_vault(vault: &Vault) -> Result<(), String> {
+    let mut cfg = read_config();
+    cfg.vaults.retain(|entry| entry.id != vault.id);
+    cfg.vaults.push(vault.clone());
+    cfg.active_vault_id = Some(vault.id.clone());
+    cfg.setup_complete = true;
+    let data = serde_json::to_vec_pretty(&cfg).map_err(|e| e.to_string())?;
+    atomicwrites::AtomicFile::new(paths::config_file(), atomicwrites::AllowOverwrite)
+        .write(|file| std::io::Write::write_all(file, &data))
+        .map_err(|e| format!("Vault cloned, but settings could not be saved: {e}. Open the cloned folder as an existing vault."))
+}
+
 pub fn update_vault(id: &str, updates: &Value) -> Option<Vault> {
     let mut cfg = read_config();
     let idx = cfg.vaults.iter().position(|v| v.id == id)?;
@@ -247,6 +259,9 @@ mod tests {
         assert!(!forget_vault_sync(&mut settings, "work"));
         assert!(!forget_vault_sync(&mut Map::new(), "work"));
         let odd = json!({ "vaultSync": "not a list" });
-        assert!(!forget_vault_sync(&mut odd.as_object().unwrap().clone(), "work"));
+        assert!(!forget_vault_sync(
+            &mut odd.as_object().unwrap().clone(),
+            "work"
+        ));
     }
 }

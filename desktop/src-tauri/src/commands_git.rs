@@ -274,7 +274,7 @@ pub async fn git_native(
     scoped(&state, &dir)?;
     let network = matches!(
         request["action"].as_str(),
-        Some("sync" | "pull" | "fetch" | "push")
+        Some("sync" | "pull" | "fetch" | "push" | "remoteBranches" | "switchBranch")
     );
     request["credentials"] = if network {
         json!(credentials(vault_id.as_deref(), &dir).await?)
@@ -283,8 +283,18 @@ pub async fn git_native(
     };
     let read_only = matches!(
         request["action"].as_str(),
-        Some("status" | "history" | "fileHistory" | "pathActivity" | "lastChanges" | "show" | "deletedFiles")
-    ) || (request["action"] == "pluginVault" && request["operation"] == "readBinary");
+        Some(
+            "status"
+                | "remoteBranches"
+                | "history"
+                | "fileHistory"
+                | "pathActivity"
+                | "lastChanges"
+                | "show"
+                | "deletedFiles"
+        )
+    ) || (request["action"] == "pluginVault"
+        && request["operation"] == "readBinary");
     background(move || {
         let _guard = if read_only {
             None

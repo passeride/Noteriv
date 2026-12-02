@@ -39,3 +39,15 @@ export function fileSwipeAction(x: number, width: number, dx: number, dy: number
   if (x >= width - edge) return 'forward';
   return edgesOnly ? null : 'commands';
 }
+
+export function fileDrawerProgress(distance: number, drawerWidth: number) {
+  'worklet';
+  return Math.max(0, Math.min(1, distance / drawerWidth));
+}
+
+export function shouldOpenFileDrawer(progress: number, velocity: number, drawerWidth: number) {
+  'worklet';
+  // Require some travel even on a flick, and let a reverse flick close a partially open drawer.
+  const projection = Math.max(-0.3, Math.min(0.3, velocity * 0.16 / drawerWidth));
+  return progress >= 0.12 && progress + projection >= 0.45;
+}

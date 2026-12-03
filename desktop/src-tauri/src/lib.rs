@@ -249,17 +249,20 @@ pub fn run() {
             // Build menu (keyboard accelerators -> emit menu:* events)
             menu::install(&main_win)?;
 
-            // Start watching the active vault (if any) for external file changes.
-            if let Some(vault) = store::get_active_vault() {
-                let app_handle = app.handle().clone();
-                let state: tauri::State<AppState> = app_handle.state();
+            // Recursive watch registration can touch a large tree or slow drive.
+            let watcher_app = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = watcher_app.state::<AppState>();
                 let lock_result = state.watcher.lock();
-                if let Ok(mut w) = lock_result {
-                    if let Err(e) = w.start(&vault.path, app_handle.clone()) {
-                        log::warn!("vault watcher start failed: {e}");
+                if let Ok(mut watcher) = lock_result {
+                    // Read the active vault under the same lock used on vault switches.
+                    if let Some(vault) = store::get_active_vault() {
+                        if let Err(e) = watcher.start(&vault.path, watcher_app.clone()) {
+                            log::warn!("vault watcher start failed: {e}");
+                        }
                     }
                 }
-            }
+            });
 
             // Start the web clipper server.
             {

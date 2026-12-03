@@ -211,6 +211,13 @@ function isTabDirty(tab: TabState): boolean {
   return !sameText(tab.content, tab.savedContent);
 }
 
+function reconcileDiskText(tab: TabState, content: string): TabState {
+  if (content === tab.savedContent) return tab;
+  return isTabDirty(tab)
+    ? { ...tab, externalConflict: true }
+    : { ...tab, content, savedContent: content, externalConflict: false };
+}
+
 // Closing a tab drops its unsaved edits, so check with the user first.
 function confirmDiscardUnsaved(closing: TabState[]): Promise<boolean> {
   const dirty = closing.filter(isTabDirty);
@@ -621,8 +628,7 @@ function Home() {
 
   /** Open tabs for a list of files, reading the notes among them. A file that is gone is left out. */
   const readTabs = useCallback(async (paths: string[]): Promise<TabState[]> => {
-    const restored: TabState[] = [];
-    for (const filePath of paths) {
+    const readTab = async (filePath: string): Promise<TabState | null> => {
       // Dedicated-view tabs (canvas/drawing/pdf) carry no text content; they
       // load their own files. Restore them by kind, not by reading as markdown.
       let kind: TabState["kind"];
@@ -632,14 +638,15 @@ function Home() {
       else if (isImageFile(filePath)) kind = "image";
       else if (isBaseFile(filePath)) kind = "base";
       else if (isCadFile(filePath)) kind = "cad";
-      if (kind) {
-        restored.push({ filePath, content: "", savedContent: "", kind });
-        continue;
-      }
-      const fileContent = await window.electronAPI.readFile(filePath);
-      if (fileContent !== null) {
-        restored.push({ filePath, content: fileContent, savedContent: fileContent });
-      }
+      if (kind) return { filePath, content: "", savedContent: "", kind };
+      const content = await window.electronAPI.readFile(filePath);
+      return content === null ? null : { filePath, content, savedContent: content };
+    };
+    const restored: TabState[] = [];
+    // Bound simultaneous disk reads and keep the saved tab order.
+    for (let i = 0; i < paths.length; i += 8) {
+      const batch = await Promise.all(paths.slice(i, i + 8).map(readTab));
+      restored.push(...batch.filter((tab): tab is TabState => tab !== null));
     }
     return restored;
   }, []);
@@ -676,127 +683,85 @@ function Home() {
   // Initialization
   // ============================================================
 
+  const startupVault = useRef<string | null>(null);
   useEffect(() => {
-    async function init() {
-      if (!window.electronAPI) { setAppState("setup"); return; }
+    let cancelled = false;
 
-      // Load recent commands from localStorage
+    async function init() {
+      const api = window.electronAPI;
+      if (!api) { setAppState("setup"); return; }
+
       try {
         const saved = localStorage.getItem("noteriv-recent-commands");
         if (saved) setRecentCommands(JSON.parse(saved));
       } catch {}
 
-      // Load platform
-      window.electronAPI.getPlatform().then(setPlatform);
+      void api.getPlatform().then((value) => {
+        if (!cancelled) setPlatform(value);
+      }).catch(() => {});
 
-      // Load saved settings
-      let merged = DEFAULT_SETTINGS;
-      try {
-        const saved = await window.electronAPI.loadSettings();
-        if (saved.hotkeys) {
-          setHotkeys(mergeHotkeys(saved.hotkeys));
-        }
-        merged = mergeSettings(saved);
+      // These are independent, and one config read gives us setup and vault state.
+      const [saved, config] = await Promise.all([
+        api.loadSettings().catch(() => null),
+        api.getConfig(),
+      ]);
+      if (cancelled) return;
+      if (saved) {
+        if (saved.hotkeys) setHotkeys(mergeHotkeys(saved.hotkeys));
+        const merged = mergeSettings(saved);
         setSettings(merged);
         applySettings(merged);
-        // Apply theme
-        if (merged.theme) {
-          const allBuiltIn = BUILT_IN_THEMES;
-          const theme = allBuiltIn.find((t) => t.id === merged.theme);
-          if (theme) applyTheme(theme);
-        }
-      } catch {}
-
-      const setupDone = await window.electronAPI.isSetupComplete();
-      if (!setupDone) { setAppState("setup"); return; }
-
-      const allVaults = await window.electronAPI.getVaults();
-      setVaults(allVaults);
-
-      const active = await window.electronAPI.getActiveVault();
-      const vault = active || (allVaults.length > 0 ? await window.electronAPI.setActiveVault(allVaults[0].id) : null);
-
-      if (vault) {
-        setActiveVault(vault);
-
-        // Pull on open if enabled
-        if (vault.gitRemote && merged.pullOnOpen) {
-          try {
-            await window.electronAPI.gitPull(vault.path, vault.id);
-          } catch (err) {
-            const msg = typeof err === "string" ? err : err instanceof Error ? err.message : "Pull failed";
-            console.warn("[sync] pull on open:", msg);
-            setSyncError(msg);
-            setSyncStatus("error");
-          }
-        }
-
-        await loadWorkspace(vault);
-
-        // Fetch initial git status
-        if (vault.gitRemote) {
-          try {
-            const status = await window.electronAPI.gitStatus(vault.path);
-            setGitChanges(status.changes);
-          } catch {}
-        }
-
-        // Auto-cleanup old trash (>30 days)
-        try { await cleanupOldTrash(vault.path, 30); } catch {}
-
-        // Load CSS snippets
-        try {
-          const snips = await loadSnippets(vault.path);
-          setCSSSnippets(snips);
-          refreshSnippets(snips);
-        } catch {}
-
-        // Load custom themes and apply if active theme is custom
-        try {
-          const customs = await loadCustomThemes(vault.path);
-          if (merged.theme) {
-            const allBuiltIn = BUILT_IN_THEMES;
-            const isBuiltIn = allBuiltIn.some((t) => t.id === merged.theme);
-            if (!isBuiltIn) {
-              const custom = customs.find((t) => t.id === merged.theme);
-              if (custom) applyTheme(custom);
-            }
-          }
-        } catch {}
-
-        setAppState("app");
-      } else {
-        setAppState("setup");
+        const theme = BUILT_IN_THEMES.find((item) => item.id === merged.theme);
+        if (theme) applyTheme(theme);
       }
+
+      if (!config.setupComplete) { setAppState("setup"); return; }
+      setVaults(config.vaults);
+      const active = config.vaults.find((vault) => vault.id === config.activeVaultId);
+      const vault = active ?? (config.vaults[0] && await api.setActiveVault(config.vaults[0].id));
+      if (cancelled) return;
+      if (!vault) { setAppState("setup"); return; }
+
+      setActiveVault(vault);
+      try { await loadWorkspace(vault); } catch (error) {
+        console.warn("[startup] workspace:", error);
+      }
+      if (cancelled) return;
+      startupVault.current = vault.id;
+      setAppState("app");
     }
-    init();
+
+    void init().catch((error) => {
+      console.warn("[startup]", error);
+      if (!cancelled) setAppState("setup");
+    });
+    return () => { cancelled = true; };
   }, [loadWorkspace]);
 
-  // ============================================================
-  // Re-apply theme & snippets after app is ready
-  // (guards against Next.js hydration clearing injected styles)
-  // ============================================================
+  const appearanceVaultPath = activeVault?.path;
+  useEffect(() => {
+    if (appState !== "app" || !appearanceVaultPath) return;
+    let cancelled = false;
+    void loadSnippets(appearanceVaultPath).then((snippets) => {
+      if (cancelled) return;
+      setCSSSnippets(snippets);
+      refreshSnippets(snippets);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [appState, appearanceVaultPath]);
 
   useEffect(() => {
-    if (appState !== "app") return;
-    // Re-apply theme
-    if (settings.theme) {
-      const builtIn = BUILT_IN_THEMES.find((t) => t.id === settings.theme);
-      if (builtIn) {
-        applyTheme(builtIn);
-      } else if (activeVault) {
-        loadCustomThemes(activeVault.path).then((customs) => {
-          const custom = customs.find((t) => t.id === settings.theme);
-          if (custom) applyTheme(custom);
-        });
-      }
-    }
-    // Re-apply CSS snippets
-    if (cssSnippets.length > 0) {
-      refreshSnippets(cssSnippets);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appState]);
+    if (appState !== "app" || !settings.theme) return;
+    const builtIn = BUILT_IN_THEMES.find((theme) => theme.id === settings.theme);
+    if (builtIn) { applyTheme(builtIn); return; }
+    if (!appearanceVaultPath) return;
+    let cancelled = false;
+    void loadCustomThemes(appearanceVaultPath).then((themes) => {
+      const theme = themes.find((item) => item.id === settings.theme);
+      if (!cancelled && theme) applyTheme(theme);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [appState, appearanceVaultPath, settings.theme]);
 
   const pluginVaultPath = activeVault?.path;
   const pluginLifecycle = useRef(Promise.resolve());
@@ -1019,11 +984,7 @@ function Home() {
                 // The file holds what the tab was last saved as or loaded
                 // from: nothing outside changed it. This is the case after a
                 // rename has rewritten the note's links and the tab with them.
-                if (newContent === t.savedContent) return t;
-                // Preserve a local edit that arrived after an external write began.
-                return !isTabDirty(t)
-                  ? { ...t, content: newContent, savedContent: newContent, externalConflict: false }
-                  : { ...t, externalConflict: true };
+                return reconcileDiskText(t, newContent);
               })
             );
           }
@@ -1093,6 +1054,74 @@ function Home() {
       syncInFlightRef.current = false;
     }
   }, [activeVault, saveWorkspace, settings.commitMessageFormat, settings.extraSyncProvider, settings.folderSync, settings.webdavSync, settings.syncFilter, showKnowledgeIngest]);
+
+  useEffect(() => {
+    if (appState !== "app" || !activeVaultId || startupVault.current !== activeVaultId || !appearanceVaultPath) return;
+    const api = window.electronAPI;
+    if (!api) return;
+    let cancelled = false;
+    let pulling = false;
+
+    async function syncOnStartup(vaultPath: string, vaultId: string) {
+      if (!api || syncInFlightRef.current || branchSwitchRef.current) return;
+      const shouldPull = settingsRef.current.pullOnOpen;
+      if (shouldPull) {
+        pulling = syncInFlightRef.current = true;
+        setSyncStatus("syncing");
+      }
+      try {
+        if (shouldPull) {
+          try {
+            await api.gitPull(vaultPath, vaultId);
+            if (!cancelled) {
+              setSyncError(null);
+              setLastSyncTime(new Date());
+              setSyncStatus("idle");
+            }
+          } catch (error) {
+            if (!cancelled) {
+              console.warn("[sync] pull on open:", error);
+              setSyncError(typeof error === "string" ? error : error instanceof Error ? error.message : "Pull failed");
+              setSyncStatus("error");
+            }
+          }
+
+          if (cancelled) return;
+          invalidateVaultIndex();
+          setSidebarRefresh((value) => value + 1);
+          setVaultFilesTick((value) => value + 1);
+          const before = new Map(tabsRef.current.filter((tab) => !tab.kind).map((tab) => [tab.filePath, tab.savedContent]));
+          const refreshed = await readTabs([...before.keys()]).catch(() => []);
+          if (cancelled) return;
+          const disk = new Map(refreshed.map((tab) => [tab.filePath, tab.savedContent]));
+          setTabs((tabs) => tabs.map((tab) => {
+            const content = disk.get(tab.filePath);
+            if (content === undefined || tab.savedContent !== before.get(tab.filePath)) return tab;
+            return reconcileDiskText(tab, content);
+          }));
+        }
+        const status = await api.gitStatus(vaultPath).catch(() => null);
+        if (!cancelled && status && (shouldPull || !syncInFlightRef.current)) setGitChanges(status.changes);
+      } finally {
+        if (shouldPull) syncInFlightRef.current = pulling = false;
+      }
+    }
+
+    // Start from the rendered workspace, after allowing the first paint.
+    const timer = setTimeout(() => {
+      startupVault.current = null;
+      if (activeVault?.gitRemote) void syncOnStartup(appearanceVaultPath, activeVaultId);
+    }, 100);
+    const trashTimer = setTimeout(() => {
+      void cleanupOldTrash(appearanceVaultPath, 30).catch(() => {});
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      clearTimeout(trashTimer);
+      if (pulling) setSyncStatus((status) => status === "syncing" ? "idle" : status);
+    };
+  }, [appState, activeVaultId, activeVault?.gitRemote, appearanceVaultPath, readTabs]);
 
   const handleGitSync = performSync;
 
@@ -2784,13 +2813,7 @@ function Home() {
       const allBuiltIn = BUILT_IN_THEMES;
       const theme = allBuiltIn.find((t) => t.id === newSettings.theme);
       if (theme) applyTheme(theme);
-      // Also check custom themes
-      if (!theme && activeVault) {
-        loadCustomThemes(activeVault.path).then((customs) => {
-          const custom = customs.find((t) => t.id === newSettings.theme);
-          if (custom) applyTheme(custom);
-        });
-      }
+
     }
     if (window.electronAPI) {
       const stored = await window.electronAPI.loadSettings();
